@@ -2,7 +2,6 @@
 
 import { create } from "zustand";
 import {
-  PRODUCTS,
   STOP_CAUSES,
   STOP_FAMILY_WEIGHTS,
   OPERATORS,

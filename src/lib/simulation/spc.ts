@@ -70,8 +70,6 @@ export function evaluateWERules(
   sigma: number
 ): WEViolation[] {
   const violations: WEViolation[] = [];
-  const u1 = mean + sigma;
-  const l1 = mean - sigma;
   const u2 = mean + 2 * sigma;
   const l2 = mean - 2 * sigma;
   const u3 = mean + 3 * sigma;
