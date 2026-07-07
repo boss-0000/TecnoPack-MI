@@ -29,10 +29,16 @@ export interface Product {
 export interface Machine {
   id: string;
   name: string;
+  shortName: string;
   status: MachineStatus;
   line: string | null;
   productSku: string;
   standardCycleSec: number;
+  cavities: number;
+  plcModel: string;
+  hmiModel: string;
+  connectionProtocol: string;
+  connectionStatus: "connected" | "disconnected";
   operator: string;
   cyclesGoodShift: number;
   cyclesRejectedShift: number;
@@ -45,6 +51,7 @@ export interface Machine {
   shiftRunningSecondsAccum: number;
   maintenanceIntervalHours: number;
   hoursSinceMaintenance: number;
+  qualityBoostUntil: number;
 }
 
 export interface StopEvent {
@@ -79,6 +86,44 @@ export interface EventLog {
   id: string;
   machineId: string;
   timestamp: number;
-  type: "estado" | "parada" | "calidad" | "cambio_molde";
+  type: "estado" | "parada" | "calidad" | "cambio_molde" | "correlacion";
   message: string;
+}
+
+export type AuxiliaryType = "compresor" | "chiller";
+export type CaptureMode = "plc" | "hmi" | "manual";
+
+export interface Auxiliary {
+  id: string;
+  name: string;
+  shortName: string;
+  type: AuxiliaryType;
+  role: string;
+  hmiModel: string | null;
+  plcModel: string | null;
+  plcIntegrated: boolean;
+  captureMode: CaptureMode;
+  servesLine: string;
+  targetPressureBar?: number;
+  currentPressureBar?: number;
+  targetTempC?: number;
+  currentTempC?: number | null;
+  lastManualReading?: { value: number; timestamp: number } | null;
+  temperatureC: number;
+  operatingHours: number;
+  status: "operativo" | "alerta" | "detenido";
+  currentIncidentEndsAt: number | null;
+  currentIncidentType: "pressure_drop" | "temp_spike" | null;
+}
+
+export interface CorrelationEvent {
+  id: string;
+  timestamp: number;
+  auxiliaryId: string;
+  auxiliaryName: string;
+  incidentType: "pressure_drop" | "temp_spike";
+  affectedMachines: string[];
+  affectedLine: string;
+  message: string;
+  endsAt: number;
 }

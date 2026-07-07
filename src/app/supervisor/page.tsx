@@ -1,8 +1,11 @@
 "use client";
 
+import Link from "next/link";
 import { useEffect, useMemo, useState } from "react";
+import { Wind, ArrowRight } from "lucide-react";
 import { useSimulationStore } from "@/lib/simulation/store";
 import { plantOEE, paretoStops, oeeTrendByLine } from "@/lib/simulation/oee";
+import { auxiliaryHealth } from "@/lib/simulation/auxiliaries";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { KPICards } from "@/components/supervisor/KPICards";
 import { MachineTable } from "@/components/supervisor/MachineTable";
@@ -10,11 +13,14 @@ import { ParetoChart } from "@/components/supervisor/ParetoChart";
 import { OEEByLine } from "@/components/supervisor/OEEByLine";
 import { AlertsFeed } from "@/components/supervisor/AlertsFeed";
 import { OEETrend } from "@/components/supervisor/OEETrend";
+import { cn } from "@/lib/utils";
 
 export default function SupervisorPage() {
   const machines = useSimulationStore((s) => s.machines);
   const stops = useSimulationStore((s) => s.stops);
   const measurements = useSimulationStore((s) => s.measurements);
+  const correlations = useSimulationStore((s) => s.correlations);
+  const auxiliaries = useSimulationStore((s) => s.auxiliaries);
   const shift = useSimulationStore((s) => s.shift);
   const lastTick = useSimulationStore((s) => s.lastTickAt);
 
@@ -42,7 +48,9 @@ export default function SupervisorPage() {
     return oeeTrendByLine(machines, stops, start, end, 10);
   }, [machines, stops, currentTs]);
 
-  // Simple "previous shift" estimates for comparison (mocked deltas)
+  const health = auxiliaryHealth(auxiliaries);
+  const activeCorrelations = correlations.filter((c) => c.endsAt >= currentTs - 60_000).length;
+
   const oeePrev = Math.max(0, plant.oee - 2.3);
   const dispPrev = Math.max(0, plant.disponibilidad - 1.8);
   const goodPrev = Math.round(plant.goodCycles * 0.94);
@@ -50,11 +58,58 @@ export default function SupervisorPage() {
 
   return (
     <div className="p-6 space-y-4 max-w-[1600px] mx-auto">
-      <div>
-        <h1 className="text-2xl font-bold">Dashboard Supervisor</h1>
-        <p className="text-sm text-muted-foreground mt-1">
-          Turno {shift.code} · {shift.supervisor} · {plant.activeMachines} máquinas activas
-        </p>
+      <div className="flex items-start justify-between gap-4">
+        <div>
+          <h1 className="text-2xl font-bold">Dashboard Supervisor</h1>
+          <p className="text-sm text-muted-foreground mt-1">
+            Turno {shift.code} · {shift.supervisor} · {plant.activeMachines} sopladoras activas
+          </p>
+        </div>
+        <Link href="/servicios" className="block">
+          <Card
+            className={cn(
+              "hover:border-brand transition-colors cursor-pointer",
+              activeCorrelations > 0 && "border-warn/50 bg-warn/5"
+            )}
+          >
+            <CardContent className="p-3 flex items-center gap-3 min-w-[280px]">
+              <div
+                className={cn(
+                  "h-10 w-10 rounded-lg flex items-center justify-center shrink-0",
+                  activeCorrelations > 0 ? "bg-warn/15" : "bg-brand/10"
+                )}
+              >
+                <Wind
+                  className={cn(
+                    "h-5 w-5",
+                    activeCorrelations > 0 ? "text-warn" : "text-brand"
+                  )}
+                />
+              </div>
+              <div className="flex-1">
+                <div className="text-[10px] uppercase tracking-wide text-muted-foreground">
+                  Servicios auxiliares
+                </div>
+                <div className="flex items-baseline gap-2">
+                  <span
+                    className={cn(
+                      "text-xl font-bold",
+                      health >= 90 ? "text-good" : health >= 70 ? "text-warn" : "text-bad"
+                    )}
+                  >
+                    {health.toFixed(0)}%
+                  </span>
+                  {activeCorrelations > 0 && (
+                    <span className="text-xs text-warn font-medium">
+                      · {activeCorrelations} correlación activa
+                    </span>
+                  )}
+                </div>
+              </div>
+              <ArrowRight className="h-4 w-4 text-muted-foreground" />
+            </CardContent>
+          </Card>
+        </Link>
       </div>
 
       {/* Zone 1 — KPI top strip */}
@@ -74,7 +129,7 @@ export default function SupervisorPage() {
         <div className="lg:col-span-2 space-y-4">
           <Card>
             <CardHeader>
-              <CardTitle>Estado de máquinas</CardTitle>
+              <CardTitle>Estado de sopladoras</CardTitle>
             </CardHeader>
             <CardContent>
               <MachineTable machines={machines} shift={shift} now={currentTs} />
@@ -109,6 +164,7 @@ export default function SupervisorPage() {
                 machines={machines}
                 stops={stops}
                 measurements={measurements}
+                correlations={correlations}
                 now={currentTs}
               />
             </CardContent>

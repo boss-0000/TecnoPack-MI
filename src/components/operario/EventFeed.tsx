@@ -1,6 +1,6 @@
 "use client";
 
-import { AlertTriangle, FlaskConical, Play, RefreshCw } from "lucide-react";
+import { AlertTriangle, FlaskConical, Play, RefreshCw, Zap } from "lucide-react";
 import type { EventLog } from "@/lib/simulation/types";
 import { formatDuration } from "@/lib/utils";
 
@@ -9,18 +9,20 @@ interface Props {
   now: number;
 }
 
-const ICONS = {
+const ICONS: Record<EventLog["type"], typeof AlertTriangle> = {
   parada: AlertTriangle,
   calidad: FlaskConical,
   estado: Play,
   cambio_molde: RefreshCw,
+  correlacion: Zap,
 };
 
-const COLORS = {
+const COLORS: Record<EventLog["type"], string> = {
   parada: "text-bad",
   calidad: "text-brand",
   estado: "text-good",
   cambio_molde: "text-warn",
+  correlacion: "text-warn",
 };
 
 export function EventFeed({ events, now }: Props) {

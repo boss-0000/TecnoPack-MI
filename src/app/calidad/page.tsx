@@ -17,7 +17,6 @@ import { WEAlerts } from "@/components/calidad/WEAlerts";
 import { QualityModal } from "@/components/operario/QualityModal";
 import { formatNumber } from "@/lib/utils";
 
-const MACHINES = ["all", "M01", "M02", "M03", "M04", "M05"];
 
 export default function CalidadPage() {
   const measurements = useSimulationStore((s) => s.measurements);
@@ -97,9 +96,10 @@ export default function CalidadPage() {
                 onChange={(e) => setMachineFilter(e.target.value)}
                 className="w-full h-10 px-3 border border-border rounded-md text-sm bg-white"
               >
-                {MACHINES.map((m) => (
-                  <option key={m} value={m}>
-                    {m === "all" ? "Todas" : m}
+                <option value="all">Todas</option>
+                {machines.map((m) => (
+                  <option key={m.id} value={m.id}>
+                    Sopladora {m.shortName}
                   </option>
                 ))}
               </select>

@@ -30,8 +30,8 @@ export const PRODUCTS: Product[] = [
     toleranceLow: 57.0,
     toleranceHigh: 59.0,
     nominalThickness: 0.55,
-    thicknessLow: 0.50,
-    thicknessHigh: 0.60,
+    thicknessLow: 0.5,
+    thicknessHigh: 0.6,
     standardCycleSec: 6.0,
   },
   {
@@ -40,7 +40,7 @@ export const PRODUCTS: Product[] = [
     nominalWeight: 18.0,
     toleranceLow: 17.5,
     toleranceHigh: 18.5,
-    nominalThickness: 0.30,
+    nominalThickness: 0.3,
     thicknessLow: 0.27,
     thicknessHigh: 0.33,
     standardCycleSec: 2.8,
@@ -87,7 +87,7 @@ export const STOP_FAMILY_WEIGHTS: Record<StopFamily, number> = {
   ajuste_proceso: 0.22,
   falta_material: 0.15,
   cambio_producto_molde: 0.12,
-  calidad_rechazada: 0.10,
+  calidad_rechazada: 0.1,
   externa: 0.06,
 };
 
@@ -105,7 +105,200 @@ export const OPERATORS = [
   "María López",
   "Jorge Hernández",
   "Ana Torres",
-  "Luis Martínez",
 ];
 
 export const SUPERVISORS = ["Ing. Roberto Solís", "Ing. Patricia Núñez", "Ing. Miguel Vargas"];
+
+// -----------------------------------------------------------------------------
+// Real Tecnopack blow molders (from equipment file)
+// -----------------------------------------------------------------------------
+
+export interface MachineSeed {
+  id: string;
+  name: string;
+  shortName: string;
+  plcModel: string;
+  hmiModel: string;
+  cavities: number;
+  productSku: string;
+  standardCycleSec: number;
+  assignedLine: string;
+  connectionProtocol: string;
+}
+
+export const MACHINE_SEEDS: MachineSeed[] = [
+  {
+    id: "SOP-SERVO-08",
+    name: "Sopladora Servo 0.8L",
+    shortName: "Servo 0.8L",
+    plcModel: "CAM4-60T10-E",
+    hmiModel: "TG765-MT",
+    cavities: 4,
+    productSku: "ENV-500",
+    standardCycleSec: 6.5,
+    assignedLine: "L01",
+    connectionProtocol: "Modbus TCP",
+  },
+  {
+    id: "SOP-JSD",
+    name: "Sopladora JSD",
+    shortName: "JSD",
+    plcModel: "Siemens S7-200 SMART",
+    hmiModel: "Siemens HMI",
+    cavities: 4,
+    productSku: "ENV-1000",
+    standardCycleSec: 6.0,
+    assignedLine: "L01",
+    connectionProtocol: "Modbus TCP",
+  },
+  {
+    id: "SOP-K6",
+    name: "Sopladora K6",
+    shortName: "K6",
+    plcModel: "Delta DVP-50C11T",
+    hmiModel: "Delta DOP-110WS",
+    cavities: 6,
+    productSku: "ENV-350",
+    standardCycleSec: 5.5,
+    assignedLine: "L02",
+    connectionProtocol: "Modbus RTU",
+  },
+  {
+    id: "SOP-YCO-2L",
+    name: "Sopladora YCO 2L",
+    shortName: "YCO 2L",
+    plcModel: "Mitsubishi FX3U-80M",
+    hmiModel: "MCGSTPC TPC7062KT",
+    cavities: 6,
+    productSku: "ENV-2500",
+    standardCycleSec: 8.0,
+    assignedLine: "L02",
+    connectionProtocol: "MC Protocol",
+  },
+];
+
+// -----------------------------------------------------------------------------
+// Auxiliary services (from equipment file)
+// -----------------------------------------------------------------------------
+
+export interface AuxiliarySeed {
+  id: string;
+  name: string;
+  shortName: string;
+  type: "compresor" | "chiller";
+  role: string;
+  hmiModel: string | null;
+  plcModel: string | null;
+  plcIntegrated: boolean;
+  captureMode: "plc" | "hmi" | "manual";
+  servesLine: string;
+  targetPressureBar?: number;
+  targetTempC?: number;
+  operatingHours: number;
+  seedManualReadingC?: number;
+}
+
+export const AUXILIARY_SEEDS: AuxiliarySeed[] = [
+  // Compressors
+  {
+    id: "COMP-GNY-75",
+    name: "Compresor GNY-75",
+    shortName: "GNY-75",
+    type: "compresor",
+    role: "Baja y alta",
+    hmiModel: "MAM 6090 / MAM 6070",
+    plcModel: null,
+    plcIntegrated: true,
+    captureMode: "hmi",
+    servesLine: "L01",
+    targetPressureBar: 7.5,
+    operatingHours: 8420,
+  },
+  {
+    id: "COMP-HERZ-40",
+    name: "Compresor Herz 40 HP",
+    shortName: "Herz 40 HP",
+    type: "compresor",
+    role: "Principal",
+    hmiModel: null,
+    plcModel: "DEC-40",
+    plcIntegrated: true,
+    captureMode: "plc",
+    servesLine: "L01",
+    targetPressureBar: 8.0,
+    operatingHours: 12630,
+  },
+  {
+    id: "COMP-DENAIR-DAH",
+    name: "Compresor Denair DAH-110-30",
+    shortName: "Denair DAH-110",
+    type: "compresor",
+    role: "Alta capacidad",
+    hmiModel: "Air Master Q1",
+    plcModel: null,
+    plcIntegrated: true,
+    captureMode: "hmi",
+    servesLine: "L02",
+    targetPressureBar: 8.5,
+    operatingHours: 3245,
+  },
+  {
+    id: "COMP-DENAIR-DA",
+    name: "Compresor Denair DA-110",
+    shortName: "Denair DA-110",
+    type: "compresor",
+    role: "Alta capacidad",
+    hmiModel: "Air Master Q1",
+    plcModel: null,
+    plcIntegrated: true,
+    captureMode: "hmi",
+    servesLine: "L02",
+    targetPressureBar: 8.5,
+    operatingHours: 4780,
+  },
+  // Chillers
+  {
+    id: "CHILL-NTS-5",
+    name: "Chiller NTS 5 HP",
+    shortName: "NTS 5 HP",
+    type: "chiller",
+    role: "Enfriamiento auxiliar",
+    hmiModel: null,
+    plcModel: null,
+    plcIntegrated: false,
+    captureMode: "manual",
+    servesLine: "L01",
+    targetTempC: 8,
+    operatingHours: 5320,
+    seedManualReadingC: 9.2,
+  },
+  {
+    id: "CHILL-IEM",
+    name: "Chiller IEM1AH1 5000",
+    shortName: "IEM1AH1",
+    type: "chiller",
+    role: "Enfriamiento auxiliar",
+    hmiModel: null,
+    plcModel: null,
+    plcIntegrated: false,
+    captureMode: "manual",
+    servesLine: "L01",
+    targetTempC: 7,
+    operatingHours: 6110,
+    seedManualReadingC: 8.5,
+  },
+  {
+    id: "CHILL-ECEN",
+    name: "Chiller ECEN BKL-10 HP",
+    shortName: "ECEN BKL-10",
+    type: "chiller",
+    role: "Enfriamiento principal",
+    hmiModel: "I.GW532A.010-P10",
+    plcModel: null,
+    plcIntegrated: false,
+    captureMode: "hmi",
+    servesLine: "L02",
+    targetTempC: 8,
+    operatingHours: 2980,
+  },
+];

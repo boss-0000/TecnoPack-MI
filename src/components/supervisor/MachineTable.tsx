@@ -32,8 +32,9 @@ export function MachineTable({ machines, shift, now }: Props) {
       <table className="w-full text-sm">
         <thead>
           <tr className="text-[11px] uppercase text-muted-foreground border-b border-border">
-            <th className="text-left py-2 pl-2">Máquina</th>
+            <th className="text-left py-2 pl-2">Sopladora</th>
             <th className="text-left py-2">Línea</th>
+            <th className="text-left py-2">PLC</th>
             <th className="text-left py-2">Producto</th>
             <th className="text-left py-2">Estado</th>
             <th className="text-right py-2">OEE</th>
@@ -45,14 +46,35 @@ export function MachineTable({ machines, shift, now }: Props) {
         <tbody>
           {machines.map((m) => {
             const oee = computeOEE(m, shift, now);
+            const protoTag = m.connectionProtocol.includes("TCP")
+              ? "TCP"
+              : m.connectionProtocol.includes("RTU")
+                ? "RTU"
+                : m.connectionProtocol.includes("MC")
+                  ? "MC"
+                  : m.connectionProtocol;
             return (
               <tr
                 key={m.id}
                 onClick={() => router.push(`/operario?m=${m.id}`)}
                 className="border-b border-border/60 hover:bg-secondary cursor-pointer transition-colors"
               >
-                <td className="py-2.5 pl-2 font-mono font-semibold">{m.id}</td>
+                <td className="py-2.5 pl-2">
+                  <div className="font-semibold">{m.shortName}</div>
+                  <div className="text-[10px] font-mono text-muted-foreground">{m.id}</div>
+                </td>
                 <td className="py-2.5">{m.line ?? "—"}</td>
+                <td className="py-2.5">
+                  <span className="inline-flex items-center gap-1.5 font-mono text-[11px]">
+                    <span
+                      className={cn(
+                        "h-1.5 w-1.5 rounded-full",
+                        m.connectionStatus === "connected" ? "bg-good" : "bg-slate-400"
+                      )}
+                    />
+                    {protoTag}
+                  </span>
+                </td>
                 <td className="py-2.5">{m.productSku}</td>
                 <td className="py-2.5">
                   <span

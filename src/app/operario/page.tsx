@@ -46,7 +46,7 @@ function OperarioContent() {
   const addMeasurement = useSimulationStore((s) => s.addMeasurement);
   const startMoldChange = useSimulationStore((s) => s.startMoldChange);
 
-  const initialId = searchParams.get("m") ?? machines[0]?.id ?? "M01";
+  const initialId = searchParams.get("m") ?? machines[0]?.id ?? "SOP-SERVO-08";
   const [selectedId, setSelectedId] = useState(initialId);
   const [stopModalOpen, setStopModalOpen] = useState(false);
   const [qualityModalOpen, setQualityModalOpen] = useState(false);
@@ -88,7 +88,7 @@ function OperarioContent() {
               )}
             >
               <span className={cn("h-2.5 w-2.5 rounded-full", STATUS_DOT[m.status])} />
-              {m.id}
+              Sopladora {m.shortName}
             </button>
           );
         })}
@@ -118,6 +118,20 @@ function OperarioContent() {
                 {machine.currentStopCause && (
                   <> · Causa: {machine.currentStopCause.label}</>
                 )}
+              </div>
+              <div className="mt-3 flex flex-wrap items-center gap-x-4 gap-y-1 font-mono text-[11px] text-slate-500">
+                <span className="inline-flex items-center gap-1.5">
+                  <span
+                    className={cn(
+                      "h-2 w-2 rounded-full",
+                      machine.connectionStatus === "connected" ? "bg-good" : "bg-slate-400"
+                    )}
+                  />
+                  {machine.connectionProtocol}
+                </span>
+                <span>PLC {machine.plcModel}</span>
+                <span>HMI {machine.hmiModel}</span>
+                <span>{machine.cavities} cavidades</span>
               </div>
             </div>
             <div className="grid grid-cols-2 gap-4 text-sm">
@@ -260,7 +274,7 @@ function OperarioContent() {
       {/* Event feed */}
       <Card>
         <CardHeader>
-          <CardTitle>Últimos eventos — {machine.id}</CardTitle>
+          <CardTitle>Últimos eventos — Sopladora {machine.shortName}</CardTitle>
         </CardHeader>
         <CardContent>
           <EventFeed events={machineEvents} now={now} />

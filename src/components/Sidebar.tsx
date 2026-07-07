@@ -2,7 +2,7 @@
 
 import Link from "next/link";
 import { usePathname } from "next/navigation";
-import { LayoutDashboard, Factory, LineChart, FlaskConical, Settings, Zap } from "lucide-react";
+import { LayoutDashboard, Factory, LineChart, FlaskConical, Settings, Zap, Wind } from "lucide-react";
 import { cn } from "@/lib/utils";
 
 const NAV = [
@@ -10,6 +10,7 @@ const NAV = [
   { href: "/operario", label: "Operario", icon: Factory },
   { href: "/supervisor", label: "Supervisor", icon: LineChart },
   { href: "/calidad", label: "Calidad", icon: FlaskConical },
+  { href: "/servicios", label: "Servicios auxiliares", icon: Wind },
   { href: "/configuracion", label: "Configuración", icon: Settings },
 ];
 

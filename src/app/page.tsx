@@ -1,7 +1,7 @@
 "use client";
 
 import Link from "next/link";
-import { Factory, LineChart, FlaskConical, Settings, ArrowRight } from "lucide-react";
+import { Factory, LineChart, FlaskConical, Settings, Wind, ArrowRight } from "lucide-react";
 import { useSimulationStore } from "@/lib/simulation/store";
 import { plantOEE, oeeColorClass } from "@/lib/simulation/oee";
 import { Card, CardContent } from "@/components/ui/card";
@@ -27,9 +27,15 @@ const SECTIONS = [
     icon: FlaskConical,
   },
   {
+    href: "/servicios",
+    label: "Servicios auxiliares",
+    desc: "Compresores y chillers · correlación con calidad de sopladoras",
+    icon: Wind,
+  },
+  {
     href: "/configuracion",
     label: "Configuración",
-    desc: "Máquinas, productos, causas de paro, parámetros",
+    desc: "Sopladoras, PLCs, productos, causas de paro, parámetros",
     icon: Settings,
   },
 ];
@@ -49,7 +55,7 @@ export default function HomePage() {
           Sistema Inteligente de Manufactura
         </h1>
         <p className="text-sm text-muted-foreground mt-1">
-          Tecnopack de México · Soplado de envases PET · 5 máquinas · 2-3 líneas activas
+          Tecnopack de México · Soplado de envases PET · 4 sopladoras · 4 compresores · 3 chillers
         </p>
       </div>
 

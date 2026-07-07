@@ -17,37 +17,46 @@ export default function ConfiguracionPage() {
 
       <Card>
         <CardHeader>
-          <CardTitle>Máquinas</CardTitle>
+          <CardTitle>Sopladoras Tecnopack</CardTitle>
         </CardHeader>
         <CardContent>
-          <table className="w-full text-sm">
-            <thead className="text-xs uppercase text-muted-foreground border-b border-border">
-              <tr>
-                <th className="text-left py-2">ID</th>
-                <th className="text-left py-2">Línea</th>
-                <th className="text-left py-2">Producto</th>
-                <th className="text-left py-2">Ciclo est. (s)</th>
-                <th className="text-left py-2">Operario</th>
-                <th className="text-left py-2">Horas acum.</th>
-                <th className="text-left py-2">Prox. mantto</th>
-              </tr>
-            </thead>
-            <tbody>
-              {machines.map((m) => (
-                <tr key={m.id} className="border-b border-border/60">
-                  <td className="py-2 font-mono font-semibold">{m.id}</td>
-                  <td className="py-2">{m.line ?? "—"}</td>
-                  <td className="py-2">{m.productSku}</td>
-                  <td className="py-2">{m.standardCycleSec.toFixed(1)}</td>
-                  <td className="py-2">{m.operator}</td>
-                  <td className="py-2">{m.cumulativeHours.toFixed(0)}</td>
-                  <td className="py-2">
-                    {(m.maintenanceIntervalHours - m.hoursSinceMaintenance).toFixed(0)} h
-                  </td>
+          <div className="overflow-x-auto">
+            <table className="w-full text-sm">
+              <thead className="text-xs uppercase text-muted-foreground border-b border-border">
+                <tr>
+                  <th className="text-left py-2">Sopladora</th>
+                  <th className="text-left py-2">Línea</th>
+                  <th className="text-left py-2">PLC</th>
+                  <th className="text-left py-2">HMI</th>
+                  <th className="text-left py-2">Protocolo</th>
+                  <th className="text-left py-2">Cav.</th>
+                  <th className="text-left py-2">Ciclo (s)</th>
+                  <th className="text-left py-2">Producto</th>
+                  <th className="text-left py-2">Prox. mantto</th>
                 </tr>
-              ))}
-            </tbody>
-          </table>
+              </thead>
+              <tbody>
+                {machines.map((m) => (
+                  <tr key={m.id} className="border-b border-border/60">
+                    <td className="py-2">
+                      <div className="font-semibold">Sopladora {m.shortName}</div>
+                      <div className="text-[10px] font-mono text-muted-foreground">{m.id}</div>
+                    </td>
+                    <td className="py-2">{m.line ?? "—"}</td>
+                    <td className="py-2 font-mono text-xs">{m.plcModel}</td>
+                    <td className="py-2 font-mono text-xs">{m.hmiModel}</td>
+                    <td className="py-2 font-mono text-xs">{m.connectionProtocol}</td>
+                    <td className="py-2">{m.cavities}</td>
+                    <td className="py-2">{m.standardCycleSec.toFixed(1)}</td>
+                    <td className="py-2">{m.productSku}</td>
+                    <td className="py-2">
+                      {(m.maintenanceIntervalHours - m.hoursSinceMaintenance).toFixed(0)} h
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
         </CardContent>
       </Card>
 

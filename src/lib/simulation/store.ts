@@ -2,14 +2,18 @@
 
 import { create } from "zustand";
 import {
+  AUXILIARY_SEEDS,
+  MACHINE_SEEDS,
+  OPERATORS,
   STOP_CAUSES,
   STOP_FAMILY_WEIGHTS,
-  OPERATORS,
   SUPERVISORS,
   getProduct,
 } from "./catalog";
 import { normal, pickWeighted, randInt, randRange, uid } from "./rng";
 import type {
+  Auxiliary,
+  CorrelationEvent,
   EventLog,
   Machine,
   QualityMeasurement,
@@ -21,6 +25,10 @@ import type {
 const MAX_STOPS = 400;
 const MAX_MEASUREMENTS = 800;
 const MAX_EVENTS = 200;
+const MAX_CORRELATIONS = 40;
+
+const PRESSURE_DROP_THRESHOLD_BAR = 6.5;
+const TEMP_SPIKE_DELTA_C = 2.0;
 
 function initialShift(): ShiftInfo {
   const now = Date.now();
@@ -39,15 +47,20 @@ function initialShift(): ShiftInfo {
   };
 }
 
-function buildMachine(id: string, line: string | null, productSku: string, operator: string, shiftStart: number): Machine {
-  const product = getProduct(productSku);
+function buildMachineFromSeed(seed: (typeof MACHINE_SEEDS)[number], operator: string, shiftStart: number): Machine {
   return {
-    id,
-    name: `Sopladora ${id}`,
-    status: line ? "produciendo" : "detenida",
-    line,
-    productSku,
-    standardCycleSec: product.standardCycleSec,
+    id: seed.id,
+    name: seed.name,
+    shortName: seed.shortName,
+    status: "produciendo",
+    line: seed.assignedLine,
+    productSku: seed.productSku,
+    standardCycleSec: seed.standardCycleSec,
+    cavities: seed.cavities,
+    plcModel: seed.plcModel,
+    hmiModel: seed.hmiModel,
+    connectionProtocol: seed.connectionProtocol,
+    connectionStatus: "connected",
     operator,
     cyclesGoodShift: 0,
     cyclesRejectedShift: 0,
@@ -60,15 +73,52 @@ function buildMachine(id: string, line: string | null, productSku: string, opera
     shiftRunningSecondsAccum: 0,
     maintenanceIntervalHours: 500,
     hoursSinceMaintenance: Math.random() * 460,
+    qualityBoostUntil: 0,
+  };
+}
+
+function buildAuxiliaryFromSeed(seed: (typeof AUXILIARY_SEEDS)[number]): Auxiliary {
+  const isCompressor = seed.type === "compresor";
+  return {
+    id: seed.id,
+    name: seed.name,
+    shortName: seed.shortName,
+    type: seed.type,
+    role: seed.role,
+    hmiModel: seed.hmiModel,
+    plcModel: seed.plcModel,
+    plcIntegrated: seed.plcIntegrated,
+    captureMode: seed.captureMode,
+    servesLine: seed.servesLine,
+    targetPressureBar: seed.targetPressureBar,
+    currentPressureBar: isCompressor ? seed.targetPressureBar : undefined,
+    targetTempC: seed.targetTempC,
+    currentTempC:
+      seed.captureMode === "manual"
+        ? null
+        : seed.targetTempC !== undefined
+          ? seed.targetTempC + randRange(-0.5, 1.2)
+          : undefined,
+    lastManualReading:
+      seed.captureMode === "manual" && seed.seedManualReadingC !== undefined
+        ? { value: seed.seedManualReadingC, timestamp: Date.now() - 30 * 60_000 }
+        : null,
+    temperatureC: isCompressor ? randRange(55, 70) : randRange(15, 30),
+    operatingHours: seed.operatingHours,
+    status: "operativo",
+    currentIncidentEndsAt: null,
+    currentIncidentType: null,
   };
 }
 
 interface SimState {
   shift: ShiftInfo;
   machines: Machine[];
+  auxiliaries: Auxiliary[];
   stops: StopEvent[];
   measurements: QualityMeasurement[];
   events: EventLog[];
+  correlations: CorrelationEvent[];
   activeLines: string[];
   lastTickAt: number;
   isSeeded: boolean;
@@ -78,6 +128,7 @@ interface SimState {
   resumeMachine: (machineId: string) => void;
   addMeasurement: (machineId: string, type: "peso" | "espesor", value: number) => void;
   startMoldChange: (machineId: string) => void;
+  recordManualChillerReading: (auxiliaryId: string, tempC: number) => void;
   seedHistory: () => void;
   setLastTick: (t: number) => void;
 }
@@ -95,22 +146,23 @@ function pickStopCauseByFamily(family: keyof typeof STOP_FAMILY_WEIGHTS): StopCa
 
 export const useSimulationStore = create<SimState>((set, get) => {
   const shift = initialShift();
-  const machines: Machine[] = [
-    buildMachine("M01", "L01", "ENV-500", OPERATORS[0], shift.startTime),
-    buildMachine("M02", "L01", "ENV-1000", OPERATORS[1], shift.startTime),
-    buildMachine("M03", "L02", "ENV-2500", OPERATORS[2], shift.startTime),
-    buildMachine("M04", "L02", "ENV-350", OPERATORS[3], shift.startTime),
-    buildMachine("M05", null, "ENV-500", OPERATORS[4], shift.startTime),
-  ];
-  // M02 close to preventive maintenance threshold for demo alerts
-  machines[1].hoursSinceMaintenance = 460;
+  const machines: Machine[] = MACHINE_SEEDS.map((seed, i) =>
+    buildMachineFromSeed(seed, OPERATORS[i % OPERATORS.length], shift.startTime)
+  );
+  // Push SOP-JSD close to maintenance threshold for demo alerts
+  const jsd = machines.find((m) => m.id === "SOP-JSD");
+  if (jsd) jsd.hoursSinceMaintenance = 460;
+
+  const auxiliaries: Auxiliary[] = AUXILIARY_SEEDS.map(buildAuxiliaryFromSeed);
 
   return {
     shift,
     machines,
+    auxiliaries,
     stops: [],
     measurements: [],
     events: [],
+    correlations: [],
     activeLines: ["L01", "L02"],
     lastTickAt: Date.now(),
     isSeeded: false,
@@ -121,24 +173,169 @@ export const useSimulationStore = create<SimState>((set, get) => {
       const now = Date.now();
       const state = get();
       const newMachines = [...state.machines];
+      const newAuxiliaries = [...state.auxiliaries];
       let newStops = state.stops;
       let newMeasurements = state.measurements;
       let newEvents = state.events;
+      let newCorrelations = state.correlations;
 
       const deltaSec = deltaMs / 1000;
 
+      // --- Auxiliaries tick ---
+      const linesUnderIncident = new Set<string>();
+
+      for (let i = 0; i < newAuxiliaries.length; i++) {
+        const a = { ...newAuxiliaries[i] };
+        a.operatingHours += deltaSec / 3600;
+
+        if (a.type === "compresor" && a.targetPressureBar !== undefined) {
+          if (a.currentIncidentEndsAt && now < a.currentIncidentEndsAt) {
+            // Ongoing pressure drop
+            a.currentPressureBar = randRange(5.8, 6.4);
+            a.status = "alerta";
+            linesUnderIncident.add(a.servesLine);
+          } else {
+            if (a.currentIncidentEndsAt && now >= a.currentIncidentEndsAt) {
+              // Incident ended
+              a.currentIncidentEndsAt = null;
+              a.currentIncidentType = null;
+              a.status = "operativo";
+              newEvents = pushCapped<EventLog>(
+                newEvents,
+                {
+                  id: uid("evt"),
+                  machineId: a.id,
+                  timestamp: now,
+                  type: "estado",
+                  message: `${a.shortName}: presión restablecida`,
+                },
+                MAX_EVENTS
+              );
+            }
+            const drift = normal(0, 0.15);
+            a.currentPressureBar = a.targetPressureBar + drift;
+            a.temperatureC = a.type === "compresor" ? randRange(58, 68) : a.temperatureC;
+            // Chance of triggering pressure drop
+            const dropProb = 0.0007 * (deltaMs / 500);
+            if (Math.random() < dropProb) {
+              const durMin = randRange(2, 4.5);
+              a.currentIncidentEndsAt = now + durMin * 60_000;
+              a.currentIncidentType = "pressure_drop";
+              a.currentPressureBar = 6.2;
+              a.status = "alerta";
+              linesUnderIncident.add(a.servesLine);
+              const affectedMachines = newMachines
+                .filter((m) => m.line === a.servesLine)
+                .map((m) => m.id);
+              const affectedNames = affectedMachines
+                .map((mid) => newMachines.find((m) => m.id === mid)?.shortName)
+                .filter(Boolean)
+                .join(" y ");
+              const corr: CorrelationEvent = {
+                id: uid("cor"),
+                timestamp: now,
+                auxiliaryId: a.id,
+                auxiliaryName: a.shortName,
+                incidentType: "pressure_drop",
+                affectedMachines,
+                affectedLine: a.servesLine,
+                message: `Presión baja detectada en ${a.name}. Riesgo de mermas en ${affectedNames} en próximos 5 min.`,
+                endsAt: a.currentIncidentEndsAt,
+              };
+              newCorrelations = pushCapped(newCorrelations, corr, MAX_CORRELATIONS);
+              newEvents = pushCapped<EventLog>(
+                newEvents,
+                {
+                  id: uid("evt"),
+                  machineId: a.id,
+                  timestamp: now,
+                  type: "correlacion",
+                  message: corr.message,
+                },
+                MAX_EVENTS
+              );
+            }
+          }
+        }
+
+        if (a.type === "chiller" && a.targetTempC !== undefined) {
+          if (a.captureMode !== "manual") {
+            if (a.currentIncidentEndsAt && now < a.currentIncidentEndsAt) {
+              a.currentTempC = a.targetTempC + randRange(2.5, 4.0);
+              a.status = "alerta";
+              linesUnderIncident.add(a.servesLine);
+            } else {
+              if (a.currentIncidentEndsAt && now >= a.currentIncidentEndsAt) {
+                a.currentIncidentEndsAt = null;
+                a.currentIncidentType = null;
+                a.status = "operativo";
+              }
+              a.currentTempC = (a.currentTempC ?? a.targetTempC) * 0.7 + (a.targetTempC + normal(0, 0.4)) * 0.3;
+              const spikeProb = 0.0004 * (deltaMs / 500);
+              if (Math.random() < spikeProb) {
+                const durMin = randRange(3, 6);
+                a.currentIncidentEndsAt = now + durMin * 60_000;
+                a.currentIncidentType = "temp_spike";
+                a.currentTempC = a.targetTempC + 3.0;
+                a.status = "alerta";
+                linesUnderIncident.add(a.servesLine);
+                const affectedMachines = newMachines
+                  .filter((m) => m.line === a.servesLine)
+                  .map((m) => m.id);
+                const affectedNames = affectedMachines
+                  .map((mid) => newMachines.find((m) => m.id === mid)?.shortName)
+                  .filter(Boolean)
+                  .join(" y ");
+                const corr: CorrelationEvent = {
+                  id: uid("cor"),
+                  timestamp: now,
+                  auxiliaryId: a.id,
+                  auxiliaryName: a.shortName,
+                  incidentType: "temp_spike",
+                  affectedMachines,
+                  affectedLine: a.servesLine,
+                  message: `Temperatura elevada en ${a.name}. ${affectedNames} puede presentar defectos de espesor.`,
+                  endsAt: a.currentIncidentEndsAt,
+                };
+                newCorrelations = pushCapped(newCorrelations, corr, MAX_CORRELATIONS);
+                newEvents = pushCapped<EventLog>(
+                  newEvents,
+                  {
+                    id: uid("evt"),
+                    machineId: a.id,
+                    timestamp: now,
+                    type: "correlacion",
+                    message: corr.message,
+                  },
+                  MAX_EVENTS
+                );
+              }
+            }
+          }
+        }
+
+        newAuxiliaries[i] = a;
+      }
+
+      // --- Machines tick ---
       for (let i = 0; i < newMachines.length; i++) {
         const m = { ...newMachines[i] };
+        const incidentOnLine = m.line ? linesUnderIncident.has(m.line) : false;
+        const rejectRate = incidentOnLine ? 0.12 : 0.04;
 
         if (m.status === "produciendo") {
           m.shiftRunningSecondsAccum += deltaSec;
-          const cyclesThisTick = deltaSec / m.standardCycleSec;
-          const good = Math.floor(cyclesThisTick * (Math.random() < 0.96 ? 1 : 0.95));
-          const bad = cyclesThisTick - good > 0 && Math.random() < 0.04 ? 1 : 0;
-          m.cyclesGoodShift += Math.max(good, cyclesThisTick > 1 ? Math.round(cyclesThisTick * 0.96) : 0);
+          const cyclesThisTick = (deltaSec / m.standardCycleSec) * m.cavities;
+          const good = Math.max(
+            0,
+            cyclesThisTick > 1 ? Math.round(cyclesThisTick * (1 - rejectRate)) : 0
+          );
+          const bad = cyclesThisTick > 1 ? Math.round(cyclesThisTick * rejectRate) : 0;
+          m.cyclesGoodShift += good;
           m.cyclesRejectedShift += bad;
           m.cumulativeHours += deltaSec / 3600;
           m.hoursSinceMaintenance += deltaSec / 3600;
+          if (incidentOnLine) m.qualityBoostUntil = now + 500;
 
           const stopProb = 0.005 * (deltaMs / 500);
           if (Math.random() < stopProb) {
@@ -161,7 +358,7 @@ export const useSimulationStore = create<SimState>((set, get) => {
               durationMin,
             };
             newStops = pushCapped(newStops, stop, MAX_STOPS);
-            newEvents = pushCapped(
+            newEvents = pushCapped<EventLog>(
               newEvents,
               {
                 id: uid("evt"),
@@ -181,7 +378,8 @@ export const useSimulationStore = create<SimState>((set, get) => {
             const nominal = isWeight ? p.nominalWeight : p.nominalThickness;
             const low = isWeight ? p.toleranceLow : p.thicknessLow;
             const high = isWeight ? p.toleranceHigh : p.thicknessHigh;
-            const sigma = (high - low) / 6 * 1.15;
+            const baseSigma = ((high - low) / 6) * 1.15;
+            const sigma = incidentOnLine ? baseSigma * 1.8 : baseSigma;
             const value = normal(nominal, sigma);
             const inTolerance = value >= low && value <= high;
             const measurement: QualityMeasurement = {
@@ -195,7 +393,7 @@ export const useSimulationStore = create<SimState>((set, get) => {
             };
             newMeasurements = pushCapped(newMeasurements, measurement, MAX_MEASUREMENTS);
             if (!inTolerance) {
-              newEvents = pushCapped(
+              newEvents = pushCapped<EventLog>(
                 newEvents,
                 {
                   id: uid("evt"),
@@ -222,7 +420,7 @@ export const useSimulationStore = create<SimState>((set, get) => {
             m.currentStopCause = null;
             m.currentStopEndsAt = null;
             m.lastStateChange = now;
-            newEvents = pushCapped(
+            newEvents = pushCapped<EventLog>(
               newEvents,
               {
                 id: uid("evt"),
@@ -240,7 +438,7 @@ export const useSimulationStore = create<SimState>((set, get) => {
             m.status = "produciendo";
             m.currentStopEndsAt = null;
             m.lastStateChange = now;
-            newEvents = pushCapped(
+            newEvents = pushCapped<EventLog>(
               newEvents,
               {
                 id: uid("evt"),
@@ -259,9 +457,11 @@ export const useSimulationStore = create<SimState>((set, get) => {
 
       set({
         machines: newMachines,
+        auxiliaries: newAuxiliaries,
         stops: newStops,
         measurements: newMeasurements,
         events: newEvents,
+        correlations: newCorrelations,
         lastTickAt: now,
       });
     },
@@ -409,18 +609,45 @@ export const useSimulationStore = create<SimState>((set, get) => {
       });
     },
 
+    recordManualChillerReading: (auxiliaryId, tempC) => {
+      const now = Date.now();
+      set((state) => {
+        const auxiliaries = state.auxiliaries.map((a) => {
+          if (a.id !== auxiliaryId) return a;
+          return {
+            ...a,
+            lastManualReading: { value: tempC, timestamp: now },
+            currentTempC: tempC,
+          };
+        });
+        const events = pushCapped<EventLog>(
+          state.events,
+          {
+            id: uid("evt"),
+            machineId: auxiliaryId,
+            timestamp: now,
+            type: "calidad",
+            message: `Lectura manual ${auxiliaryId}: ${tempC.toFixed(1)}°C`,
+          },
+          MAX_EVENTS
+        );
+        return { auxiliaries, events };
+      });
+    },
+
     seedHistory: () => {
       const state = get();
       if (state.isSeeded) return;
       const now = Date.now();
       const fourHoursAgo = now - 4 * 3600 * 1000;
+      const twentyFourAgo = now - 24 * 3600 * 1000;
       const stops: StopEvent[] = [];
       const measurements: QualityMeasurement[] = [];
+      const correlations: CorrelationEvent[] = [];
 
       for (const m of state.machines) {
         if (!m.line) continue;
         const p = getProduct(m.productSku);
-        // ~15-25 stops per machine over 4h
         const stopCount = randInt(12, 22);
         for (let i = 0; i < stopCount; i++) {
           const family = pickWeighted(STOP_FAMILY_WEIGHTS);
@@ -438,14 +665,13 @@ export const useSimulationStore = create<SimState>((set, get) => {
             durationMin: dur,
           });
         }
-        // ~60-90 measurements per machine over 4h
         const measCount = randInt(60, 90);
         for (let i = 0; i < measCount; i++) {
           const isWeight = Math.random() < 0.7;
           const nominal = isWeight ? p.nominalWeight : p.nominalThickness;
           const low = isWeight ? p.toleranceLow : p.thicknessLow;
           const high = isWeight ? p.toleranceHigh : p.thicknessHigh;
-          const sigma = (high - low) / 6 * 1.15;
+          const sigma = ((high - low) / 6) * 1.15;
           const value = normal(nominal, sigma);
           const inTolerance = value >= low && value <= high;
           measurements.push({
@@ -460,11 +686,49 @@ export const useSimulationStore = create<SimState>((set, get) => {
         }
       }
 
-      // Sort desc by time then trim
+      // Seed correlations over last 24h for the impact timeline
+      for (const a of state.auxiliaries) {
+        if (a.type === "compresor") {
+          const count = randInt(2, 4);
+          for (let i = 0; i < count; i++) {
+            const ts = twentyFourAgo + Math.random() * (24 * 3600 * 1000);
+            const affected = state.machines.filter((m) => m.line === a.servesLine);
+            correlations.push({
+              id: uid("cor"),
+              timestamp: ts,
+              auxiliaryId: a.id,
+              auxiliaryName: a.shortName,
+              incidentType: "pressure_drop",
+              affectedMachines: affected.map((m) => m.id),
+              affectedLine: a.servesLine,
+              message: `Presión baja histórica en ${a.shortName}`,
+              endsAt: ts + randRange(2, 5) * 60_000,
+            });
+          }
+        } else if (a.type === "chiller" && a.captureMode !== "manual") {
+          const count = randInt(1, 2);
+          for (let i = 0; i < count; i++) {
+            const ts = twentyFourAgo + Math.random() * (24 * 3600 * 1000);
+            const affected = state.machines.filter((m) => m.line === a.servesLine);
+            correlations.push({
+              id: uid("cor"),
+              timestamp: ts,
+              auxiliaryId: a.id,
+              auxiliaryName: a.shortName,
+              incidentType: "temp_spike",
+              affectedMachines: affected.map((m) => m.id),
+              affectedLine: a.servesLine,
+              message: `Temperatura elevada histórica en ${a.shortName}`,
+              endsAt: ts + randRange(3, 6) * 60_000,
+            });
+          }
+        }
+      }
+
       stops.sort((a, b) => b.startedAt - a.startedAt);
       measurements.sort((a, b) => b.timestamp - a.timestamp);
+      correlations.sort((a, b) => b.timestamp - a.timestamp);
 
-      // Seed shift-so-far counters
       const machines = state.machines.map((m) => {
         if (!m.line) return m;
         const elapsedSec = (now - state.shift.startTime) / 1000;
@@ -472,7 +736,7 @@ export const useSimulationStore = create<SimState>((set, get) => {
           .filter((s) => s.machineId === m.id && s.startedAt >= state.shift.startTime)
           .reduce((sum, s) => sum + s.durationMin * 60, 0);
         const runningSec = Math.max(0, elapsedSec - stopSec);
-        const cyclesTheoretical = runningSec / m.standardCycleSec;
+        const cyclesTheoretical = (runningSec / m.standardCycleSec) * m.cavities;
         const good = Math.floor(cyclesTheoretical * 0.94);
         const bad = Math.floor(cyclesTheoretical * 0.04);
         return {
@@ -487,9 +751,13 @@ export const useSimulationStore = create<SimState>((set, get) => {
       set({
         stops: stops.slice(0, MAX_STOPS),
         measurements: measurements.slice(0, MAX_MEASUREMENTS),
+        correlations: correlations.slice(0, MAX_CORRELATIONS),
         machines,
         isSeeded: true,
       });
     },
   };
 });
+
+// Exported constants for use in helpers
+export { PRESSURE_DROP_THRESHOLD_BAR, TEMP_SPIKE_DELTA_C };
