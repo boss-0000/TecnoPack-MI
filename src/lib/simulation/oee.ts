@@ -22,9 +22,9 @@ export function computeOEE(machine: Machine, shift: ShiftInfo, now: number): OEE
   const totalCycles = goodCycles + rejectedCycles;
 
   const disponibilidad = plannedSec > 0 ? (runningSec / plannedSec) * 100 : 0;
-  const theoreticalCycles = runningSec / machine.standardCycleSec;
+  const theoreticalUnits = (runningSec / machine.standardCycleSec) * (machine.cavities || 1);
   const rendimiento =
-    theoreticalCycles > 0 ? Math.min(100, (totalCycles / theoreticalCycles) * 100) : 0;
+    theoreticalUnits > 0 ? Math.min(100, (totalCycles / theoreticalUnits) * 100) : 0;
   const calidad = totalCycles > 0 ? (goodCycles / totalCycles) * 100 : 100;
   const oee = (disponibilidad * rendimiento * calidad) / 10000;
 

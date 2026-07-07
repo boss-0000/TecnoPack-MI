@@ -27,27 +27,61 @@ const MAX_MEASUREMENTS = 800;
 const MAX_EVENTS = 200;
 const MAX_CORRELATIONS = 40;
 
-const PRESSURE_DROP_THRESHOLD_BAR = 6.5;
-const TEMP_SPIKE_DELTA_C = 2.0;
+// Six-hour reference window used for the demo seed
+const SHIFT_WINDOW_MS = 6 * 3600 * 1000;
+
+// Per-machine target OEE (%) that drives the seeded baseline numbers
+const TARGET_OEE: Record<string, number> = {
+  "SOP-SERVO-08": 78,
+  "SOP-JSD": 72,
+  "SOP-K6": 82,
+  "SOP-YCO-2L": 68,
+};
+
+// Assumed quality and rendimiento used to back-calculate stop time
+const ASSUMED_QUALITY = 96;
+const ASSUMED_RENDIMIENTO = 95;
+
+// Deterministic baseline per machine so first paint (SSR + hydration) never shows 0
+interface Baseline {
+  good: number;
+  bad: number;
+  stopSec: number;
+  runningSec: number;
+}
+
+function computeBaseline(machineId: string, standardCycleSec: number, cavities: number): Baseline {
+  const targetOEE = TARGET_OEE[machineId] ?? 75;
+  const availability = targetOEE / ((ASSUMED_QUALITY / 100) * (ASSUMED_RENDIMIENTO / 100)) / 100;
+  const clampedAvail = Math.min(0.98, Math.max(0.4, availability));
+  const plannedSec = SHIFT_WINDOW_MS / 1000;
+  const runningSec = plannedSec * clampedAvail;
+  const stopSec = plannedSec - runningSec;
+  const theoreticalUnits = (runningSec / standardCycleSec) * cavities * (ASSUMED_RENDIMIENTO / 100);
+  const good = theoreticalUnits * (ASSUMED_QUALITY / 100);
+  const bad = theoreticalUnits * (1 - ASSUMED_QUALITY / 100);
+  return { good, bad, stopSec, runningSec };
+}
 
 function initialShift(): ShiftInfo {
   const now = Date.now();
   const hour = new Date(now).getHours();
   const code: "T1" | "T2" | "T3" = hour < 14 ? "T1" : hour < 22 ? "T2" : "T3";
-  const startHour = code === "T1" ? 6 : code === "T2" ? 14 : 22;
-  const start = new Date();
-  start.setHours(startHour, 0, 0, 0);
-  const end = new Date(start);
-  end.setHours(start.getHours() + 8);
+  // For the demo, treat the shift as if it started 6h ago so counters have context
   return {
     code,
-    startTime: start.getTime(),
-    endTime: end.getTime(),
+    startTime: now - SHIFT_WINDOW_MS,
+    endTime: now + 2 * 3600 * 1000,
     supervisor: SUPERVISORS[0],
   };
 }
 
-function buildMachineFromSeed(seed: (typeof MACHINE_SEEDS)[number], operator: string, shiftStart: number): Machine {
+function buildMachineFromSeed(
+  seed: (typeof MACHINE_SEEDS)[number],
+  operator: string,
+  shiftStart: number
+): Machine {
+  const baseline = computeBaseline(seed.id, seed.standardCycleSec, seed.cavities);
   return {
     id: seed.id,
     name: seed.name,
@@ -62,17 +96,17 @@ function buildMachineFromSeed(seed: (typeof MACHINE_SEEDS)[number], operator: st
     connectionProtocol: seed.connectionProtocol,
     connectionStatus: "connected",
     operator,
-    cyclesGoodShift: 0,
-    cyclesRejectedShift: 0,
-    cumulativeHours: 4000 + Math.random() * 3000,
+    cyclesGoodShift: baseline.good,
+    cyclesRejectedShift: baseline.bad,
+    cumulativeHours: 4000,
     lastStateChange: shiftStart,
     currentStopCause: null,
     currentStopEndsAt: null,
     shiftStartedAt: shiftStart,
-    shiftStopSecondsAccum: 0,
-    shiftRunningSecondsAccum: 0,
+    shiftStopSecondsAccum: baseline.stopSec,
+    shiftRunningSecondsAccum: baseline.runningSec,
     maintenanceIntervalHours: 500,
-    hoursSinceMaintenance: Math.random() * 460,
+    hoursSinceMaintenance: 220,
     qualityBoostUntil: 0,
   };
 }
@@ -97,13 +131,13 @@ function buildAuxiliaryFromSeed(seed: (typeof AUXILIARY_SEEDS)[number]): Auxilia
       seed.captureMode === "manual"
         ? null
         : seed.targetTempC !== undefined
-          ? seed.targetTempC + randRange(-0.5, 1.2)
+          ? seed.targetTempC + 0.6
           : undefined,
     lastManualReading:
       seed.captureMode === "manual" && seed.seedManualReadingC !== undefined
         ? { value: seed.seedManualReadingC, timestamp: Date.now() - 30 * 60_000 }
         : null,
-    temperatureC: isCompressor ? randRange(55, 70) : randRange(15, 30),
+    temperatureC: isCompressor ? 62 : 22,
     operatingHours: seed.operatingHours,
     status: "operativo",
     currentIncidentEndsAt: null,
@@ -144,6 +178,12 @@ function pickStopCauseByFamily(family: keyof typeof STOP_FAMILY_WEIGHTS): StopCa
   return options[randInt(0, options.length - 1)];
 }
 
+// Ensures the seeded Pareto has at least 6 distinct causes.
+function pickDiverseStopCauses(min: number = 6): StopCause[] {
+  const shuffled = [...STOP_CAUSES].sort(() => Math.random() - 0.5);
+  return shuffled.slice(0, Math.max(min, 8));
+}
+
 export const useSimulationStore = create<SimState>((set, get) => {
   const shift = initialShift();
   const machines: Machine[] = MACHINE_SEEDS.map((seed, i) =>
@@ -181,22 +221,20 @@ export const useSimulationStore = create<SimState>((set, get) => {
 
       const deltaSec = deltaMs / 1000;
 
-      // --- Auxiliaries tick ---
       const linesUnderIncident = new Set<string>();
 
+      // --- Auxiliaries tick ---
       for (let i = 0; i < newAuxiliaries.length; i++) {
         const a = { ...newAuxiliaries[i] };
         a.operatingHours += deltaSec / 3600;
 
         if (a.type === "compresor" && a.targetPressureBar !== undefined) {
           if (a.currentIncidentEndsAt && now < a.currentIncidentEndsAt) {
-            // Ongoing pressure drop
             a.currentPressureBar = randRange(5.8, 6.4);
             a.status = "alerta";
             linesUnderIncident.add(a.servesLine);
           } else {
             if (a.currentIncidentEndsAt && now >= a.currentIncidentEndsAt) {
-              // Incident ended
               a.currentIncidentEndsAt = null;
               a.currentIncidentType = null;
               a.status = "operativo";
@@ -214,8 +252,7 @@ export const useSimulationStore = create<SimState>((set, get) => {
             }
             const drift = normal(0, 0.15);
             a.currentPressureBar = a.targetPressureBar + drift;
-            a.temperatureC = a.type === "compresor" ? randRange(58, 68) : a.temperatureC;
-            // Chance of triggering pressure drop
+            a.temperatureC = randRange(58, 68);
             const dropProb = 0.0007 * (deltaMs / 500);
             if (Math.random() < dropProb) {
               const durMin = randRange(2, 4.5);
@@ -270,7 +307,8 @@ export const useSimulationStore = create<SimState>((set, get) => {
                 a.currentIncidentType = null;
                 a.status = "operativo";
               }
-              a.currentTempC = (a.currentTempC ?? a.targetTempC) * 0.7 + (a.targetTempC + normal(0, 0.4)) * 0.3;
+              a.currentTempC =
+                (a.currentTempC ?? a.targetTempC) * 0.7 + (a.targetTempC + normal(0, 0.4)) * 0.3;
               const spikeProb = 0.0004 * (deltaMs / 500);
               if (Math.random() < spikeProb) {
                 const durMin = randRange(3, 6);
@@ -325,14 +363,12 @@ export const useSimulationStore = create<SimState>((set, get) => {
 
         if (m.status === "produciendo") {
           m.shiftRunningSecondsAccum += deltaSec;
+          // Fractional accumulation so counters grow every tick
           const cyclesThisTick = (deltaSec / m.standardCycleSec) * m.cavities;
-          const good = Math.max(
-            0,
-            cyclesThisTick > 1 ? Math.round(cyclesThisTick * (1 - rejectRate)) : 0
-          );
-          const bad = cyclesThisTick > 1 ? Math.round(cyclesThisTick * rejectRate) : 0;
-          m.cyclesGoodShift += good;
-          m.cyclesRejectedShift += bad;
+          const bads = cyclesThisTick * rejectRate;
+          const goods = cyclesThisTick - bads;
+          m.cyclesGoodShift += goods;
+          m.cyclesRejectedShift += bads;
           m.cumulativeHours += deltaSec / 3600;
           m.hoursSinceMaintenance += deltaSec / 3600;
           if (incidentOnLine) m.qualityBoostUntil = now + 500;
@@ -371,7 +407,7 @@ export const useSimulationStore = create<SimState>((set, get) => {
             );
           }
 
-          const qProb = 0.003 * (deltaMs / 500);
+          const qProb = 0.005 * (deltaMs / 500);
           if (Math.random() < qProb) {
             const p = getProduct(m.productSku);
             const isWeight = Math.random() < 0.7;
@@ -639,21 +675,28 @@ export const useSimulationStore = create<SimState>((set, get) => {
       const state = get();
       if (state.isSeeded) return;
       const now = Date.now();
-      const fourHoursAgo = now - 4 * 3600 * 1000;
-      const twentyFourAgo = now - 24 * 3600 * 1000;
+      const shiftStart = now - SHIFT_WINDOW_MS;
+
+      // 1) Diverse stop causes for Pareto (at least 6 unique labels)
+      const diverseCauses = pickDiverseStopCauses(8);
+
       const stops: StopEvent[] = [];
       const measurements: QualityMeasurement[] = [];
       const correlations: CorrelationEvent[] = [];
 
+      // 2) Generate 8–15 stops per machine spread across 6h with varied causes
       for (const m of state.machines) {
         if (!m.line) continue;
         const p = getProduct(m.productSku);
-        const stopCount = randInt(12, 22);
+        const stopCount = randInt(8, 15);
+        const causePool =
+          m.id === "SOP-JSD" || m.id === "SOP-YCO-2L"
+            ? [...diverseCauses, ...diverseCauses]
+            : diverseCauses;
         for (let i = 0; i < stopCount; i++) {
-          const family = pickWeighted(STOP_FAMILY_WEIGHTS);
-          const cause = pickStopCauseByFamily(family);
-          const started = fourHoursAgo + Math.random() * (4 * 3600 * 1000);
-          const dur = randRange(2, 25);
+          const cause = causePool[i % causePool.length];
+          const started = shiftStart + Math.random() * SHIFT_WINDOW_MS;
+          const dur = randRange(2, 18);
           stops.push({
             id: uid("stop"),
             machineId: m.id,
@@ -665,7 +708,8 @@ export const useSimulationStore = create<SimState>((set, get) => {
             durationMin: dur,
           });
         }
-        const measCount = randInt(60, 90);
+        // 100–140 quality samples per machine over the shift for a dense timeline
+        const measCount = randInt(100, 140);
         for (let i = 0; i < measCount; i++) {
           const isWeight = Math.random() < 0.7;
           const nominal = isWeight ? p.nominalWeight : p.nominalThickness;
@@ -680,65 +724,119 @@ export const useSimulationStore = create<SimState>((set, get) => {
             productSku: m.productSku,
             type: isWeight ? "peso" : "espesor",
             value,
-            timestamp: fourHoursAgo + Math.random() * (4 * 3600 * 1000),
+            timestamp: shiftStart + Math.random() * SHIFT_WINDOW_MS,
             inTolerance,
           });
         }
       }
 
-      // Seed correlations over last 24h for the impact timeline
-      for (const a of state.auxiliaries) {
-        if (a.type === "compresor") {
-          const count = randInt(2, 4);
-          for (let i = 0; i < count; i++) {
-            const ts = twentyFourAgo + Math.random() * (24 * 3600 * 1000);
-            const affected = state.machines.filter((m) => m.line === a.servesLine);
-            correlations.push({
-              id: uid("cor"),
-              timestamp: ts,
-              auxiliaryId: a.id,
-              auxiliaryName: a.shortName,
-              incidentType: "pressure_drop",
-              affectedMachines: affected.map((m) => m.id),
-              affectedLine: a.servesLine,
-              message: `Presión baja histórica en ${a.shortName}`,
-              endsAt: ts + randRange(2, 5) * 60_000,
-            });
-          }
-        } else if (a.type === "chiller" && a.captureMode !== "manual") {
-          const count = randInt(1, 2);
-          for (let i = 0; i < count; i++) {
-            const ts = twentyFourAgo + Math.random() * (24 * 3600 * 1000);
-            const affected = state.machines.filter((m) => m.line === a.servesLine);
-            correlations.push({
-              id: uid("cor"),
-              timestamp: ts,
-              auxiliaryId: a.id,
-              auxiliaryName: a.shortName,
-              incidentType: "temp_spike",
-              affectedMachines: affected.map((m) => m.id),
-              affectedLine: a.servesLine,
-              message: `Temperatura elevada histórica en ${a.shortName}`,
-              endsAt: ts + randRange(3, 6) * 60_000,
-            });
+      // 3) Three specific correlation events in the last 24h
+      const correlationSpecs: {
+        auxId: string;
+        auxName: string;
+        incidentType: "pressure_drop" | "temp_spike";
+        line: string;
+        hoursAgo: number;
+        durMin: number;
+      }[] = [
+        {
+          auxId: "COMP-GNY-75",
+          auxName: "GNY-75",
+          incidentType: "pressure_drop",
+          line: "L01",
+          hoursAgo: 17,
+          durMin: 4,
+        },
+        {
+          auxId: "COMP-DENAIR-DAH",
+          auxName: "Denair DAH-110",
+          incidentType: "pressure_drop",
+          line: "L02",
+          hoursAgo: 8,
+          durMin: 3,
+        },
+        {
+          auxId: "CHILL-ECEN",
+          auxName: "ECEN BKL-10",
+          incidentType: "temp_spike",
+          line: "L02",
+          hoursAgo: 3,
+          durMin: 5,
+        },
+      ];
+
+      for (const spec of correlationSpecs) {
+        const ts = now - spec.hoursAgo * 3600_000;
+        const affected = state.machines.filter((m) => m.line === spec.line);
+        const affectedNames = affected.map((m) => m.shortName).join(" y ");
+        const msg =
+          spec.incidentType === "pressure_drop"
+            ? `Presión baja histórica en ${spec.auxName}. Impacto detectado en ${affectedNames}.`
+            : `Temperatura elevada histórica en ${spec.auxName}. ${affectedNames} presentó defectos de espesor.`;
+        correlations.push({
+          id: uid("cor"),
+          timestamp: ts,
+          auxiliaryId: spec.auxId,
+          auxiliaryName: spec.auxName,
+          incidentType: spec.incidentType,
+          affectedMachines: affected.map((m) => m.id),
+          affectedLine: spec.line,
+          message: msg,
+          endsAt: ts + spec.durMin * 60_000,
+        });
+
+        // Inject reject spikes on affected machines around this window
+        if (ts >= shiftStart) {
+          for (const m of affected) {
+            const p = getProduct(m.productSku);
+            const nominal = p.nominalWeight;
+            const low = p.toleranceLow;
+            const high = p.toleranceHigh;
+            const sigma = ((high - low) / 6) * 2.0;
+            const spikeCount = randInt(4, 8);
+            for (let i = 0; i < spikeCount; i++) {
+              const value = normal(nominal, sigma);
+              const inTolerance = value >= low && value <= high;
+              measurements.push({
+                id: uid("qm"),
+                machineId: m.id,
+                productSku: m.productSku,
+                type: "peso",
+                value,
+                timestamp: ts + Math.random() * spec.durMin * 60_000,
+                inTolerance,
+              });
+            }
           }
         }
       }
 
+      // Sort desc by time
       stops.sort((a, b) => b.startedAt - a.startedAt);
       measurements.sort((a, b) => b.timestamp - a.timestamp);
       correlations.sort((a, b) => b.timestamp - a.timestamp);
 
+      // Rebalance machine counters using the actual stopSec derived from generated stops,
+      // still aiming for TARGET_OEE per machine.
       const machines = state.machines.map((m) => {
         if (!m.line) return m;
-        const elapsedSec = (now - state.shift.startTime) / 1000;
-        const stopSec = stops
-          .filter((s) => s.machineId === m.id && s.startedAt >= state.shift.startTime)
-          .reduce((sum, s) => sum + s.durationMin * 60, 0);
-        const runningSec = Math.max(0, elapsedSec - stopSec);
-        const cyclesTheoretical = (runningSec / m.standardCycleSec) * m.cavities;
-        const good = Math.floor(cyclesTheoretical * 0.94);
-        const bad = Math.floor(cyclesTheoretical * 0.04);
+        const plannedSec = SHIFT_WINDOW_MS / 1000;
+        const machineStops = stops.filter((s) => s.machineId === m.id);
+        const stopSec = machineStops.reduce((s, x) => s + x.durationMin * 60, 0);
+        const runningSec = Math.max(0, plannedSec - stopSec);
+        const targetOEE = TARGET_OEE[m.id] ?? 75;
+        const availability = plannedSec > 0 ? runningSec / plannedSec : 0;
+        // Solve for calidad given target OEE and assumed rendimiento
+        const requiredCalidad = Math.min(
+          0.99,
+          targetOEE /
+            100 /
+            Math.max(0.01, availability * (ASSUMED_RENDIMIENTO / 100))
+        );
+        const theoreticalUnits =
+          (runningSec / m.standardCycleSec) * m.cavities * (ASSUMED_RENDIMIENTO / 100);
+        const good = theoreticalUnits * requiredCalidad;
+        const bad = theoreticalUnits * (1 - requiredCalidad);
         return {
           ...m,
           shiftStopSecondsAccum: stopSec,
@@ -749,6 +847,7 @@ export const useSimulationStore = create<SimState>((set, get) => {
       });
 
       set({
+        shift: { ...state.shift, startTime: shiftStart },
         stops: stops.slice(0, MAX_STOPS),
         measurements: measurements.slice(0, MAX_MEASUREMENTS),
         correlations: correlations.slice(0, MAX_CORRELATIONS),
@@ -759,5 +858,13 @@ export const useSimulationStore = create<SimState>((set, get) => {
   };
 });
 
-// Exported constants for use in helpers
-export { PRESSURE_DROP_THRESHOLD_BAR, TEMP_SPIKE_DELTA_C };
+export { SHIFT_WINDOW_MS };
+
+// Kick off the seed as soon as this module is loaded on the client so that the
+// very first render already has stops, measurements and correlations. On the
+// server we intentionally skip this so SSR emits an empty history (the client
+// then hydrates with real data).
+if (typeof window !== "undefined") {
+  const s = useSimulationStore.getState();
+  if (!s.isSeeded) s.seedHistory();
+}
