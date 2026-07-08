@@ -16,10 +16,12 @@ import type {
   CorrelationEvent,
   EventLog,
   Machine,
+  PreviousShiftKPIs,
   QualityMeasurement,
   ShiftInfo,
   StopCause,
   StopEvent,
+  TrendPoint,
 } from "./types";
 
 const MAX_STOPS = 400;
@@ -32,38 +34,99 @@ const SHIFT_WINDOW_MS = 3 * 3600 * 1000;
 // Trend charts need 4 hours of context
 const TREND_WINDOW_MS = 4 * 3600 * 1000;
 
-// Hardcoded per-machine target state for the current shift so that the first
-// paint (SSR + hydration) already shows realistic OEE and cycle counters.
-// Values are tuned so displayed OEE lands on the target listed below.
+// Hardcoded per-machine mid-shift state. Nothing is calculated — these are the
+// exact numbers rendered on first paint. computeOEE reads oee* directly.
 interface MachineTarget {
   goodCycles: number;
   rejectedCycles: number;
   shiftStopSec: number;
-  targetOEE: number;
+  oeeAvailability: number;
+  oeePerformance: number;
+  oeeQuality: number;
+  oeeTotal: number;
 }
 
-// OEE simplifies to good_cycles × cycle_sec / (planned_sec × cavities) × 100,
-// so good_cycles is derived directly from the target OEE. Stop time is chosen
-// so that Disponibilidad / Rendimiento / Calidad each land in the 89-95% band
-// (realistic breakdown that multiplies to the target OEE).
 const MACHINE_TARGETS: Record<string, MachineTarget> = {
-  // 78% OEE, 6.5s cycle, 4 cavities, 3h shift
-  "SOP-SERVO-08": { goodCycles: 5184, rejectedCycles: 273, shiftStopSec: 1200, targetOEE: 78 },
-  // 72% OEE, 6.0s cycle, 4 cavities
-  "SOP-JSD": { goodCycles: 5184, rejectedCycles: 273, shiftStopSec: 1900, targetOEE: 72 },
-  // 82% OEE, 5.5s cycle, 6 cavities
-  "SOP-K6": { goodCycles: 9660, rejectedCycles: 509, shiftStopSec: 700, targetOEE: 82 },
-  // 68% OEE, 8.0s cycle, 6 cavities
-  "SOP-YCO-2L": { goodCycles: 5508, rejectedCycles: 290, shiftStopSec: 2400, targetOEE: 68 },
+  "SOP-SERVO-08": {
+    goodCycles: 5420,
+    rejectedCycles: 218,
+    shiftStopSec: 840,
+    oeeAvailability: 92.3,
+    oeePerformance: 88.5,
+    oeeQuality: 96.1,
+    oeeTotal: 78.5,
+  },
+  "SOP-JSD": {
+    goodCycles: 4780,
+    rejectedCycles: 265,
+    shiftStopSec: 1120,
+    oeeAvailability: 89.6,
+    oeePerformance: 85.2,
+    oeeQuality: 94.7,
+    oeeTotal: 72.3,
+  },
+  "SOP-K6": {
+    goodCycles: 8150,
+    rejectedCycles: 385,
+    shiftStopSec: 620,
+    oeeAvailability: 94.3,
+    oeePerformance: 91.8,
+    oeeQuality: 95.5,
+    oeeTotal: 82.7,
+  },
+  "SOP-YCO-2L": {
+    goodCycles: 3910,
+    rejectedCycles: 215,
+    shiftStopSec: 1580,
+    oeeAvailability: 85.4,
+    oeePerformance: 84.7,
+    oeeQuality: 94.8,
+    oeeTotal: 68.6,
+  },
 };
+
+// Previous shift T2 KPIs hardcoded for supervisor "vs. previous shift" deltas.
+const PREVIOUS_SHIFT_KPIS: PreviousShiftKPIs = {
+  oee: 76.4,
+  availability: 91.2,
+  production: 22180,
+  rejected: 407,
+  rejectedPct: 1.8,
+};
+
+// 24-point OEE trend for the last 4 hours (10-minute buckets) per active line.
+// Realistic zigzag between 68 and 85%. offsetMin is minutes ago from now.
+const TREND_BUCKETS: TrendPoint[] = [
+  { offsetMin: 240, oeeByLine: { L01: 76.4, L02: 71.2 } },
+  { offsetMin: 230, oeeByLine: { L01: 78.1, L02: 73.5 } },
+  { offsetMin: 220, oeeByLine: { L01: 79.6, L02: 75.8 } },
+  { offsetMin: 210, oeeByLine: { L01: 74.3, L02: 77.4 } },
+  { offsetMin: 200, oeeByLine: { L01: 71.8, L02: 76.9 } },
+  { offsetMin: 190, oeeByLine: { L01: 73.5, L02: 74.2 } },
+  { offsetMin: 180, oeeByLine: { L01: 77.9, L02: 70.6 } },
+  { offsetMin: 170, oeeByLine: { L01: 80.4, L02: 68.9 } },
+  { offsetMin: 160, oeeByLine: { L01: 82.1, L02: 72.1 } },
+  { offsetMin: 150, oeeByLine: { L01: 84.7, L02: 74.8 } },
+  { offsetMin: 140, oeeByLine: { L01: 83.2, L02: 76.5 } },
+  { offsetMin: 130, oeeByLine: { L01: 79.6, L02: 78.9 } },
+  { offsetMin: 120, oeeByLine: { L01: 75.4, L02: 81.3 } },
+  { offsetMin: 110, oeeByLine: { L01: 72.8, L02: 79.6 } },
+  { offsetMin: 100, oeeByLine: { L01: 74.5, L02: 76.4 } },
+  { offsetMin: 90, oeeByLine: { L01: 78.2, L02: 72.7 } },
+  { offsetMin: 80, oeeByLine: { L01: 81.6, L02: 70.4 } },
+  { offsetMin: 70, oeeByLine: { L01: 83.4, L02: 68.1 } },
+  { offsetMin: 60, oeeByLine: { L01: 80.7, L02: 71.8 } },
+  { offsetMin: 50, oeeByLine: { L01: 77.3, L02: 74.6 } },
+  { offsetMin: 40, oeeByLine: { L01: 74.9, L02: 77.2 } },
+  { offsetMin: 30, oeeByLine: { L01: 76.5, L02: 79.4 } },
+  { offsetMin: 20, oeeByLine: { L01: 78.8, L02: 81.6 } },
+  { offsetMin: 10, oeeByLine: { L01: 80.2, L02: 82.5 } },
+];
 
 function initialShift(): ShiftInfo {
   const now = Date.now();
-  const hour = new Date(now).getHours();
-  const code: "T1" | "T2" | "T3" = hour < 6 ? "T3" : hour < 14 ? "T1" : hour < 22 ? "T2" : "T3";
-  // The demo treats the current shift as if it started 3h before real time
   return {
-    code,
+    code: "T3",
     startTime: now - SHIFT_WINDOW_MS,
     endTime: now + 5 * 3600 * 1000,
     supervisor: SUPERVISORS[0],
@@ -79,7 +142,10 @@ function buildMachineFromSeed(
     goodCycles: 5000,
     rejectedCycles: 250,
     shiftStopSec: 1800,
-    targetOEE: 75,
+    oeeAvailability: 85,
+    oeePerformance: 90,
+    oeeQuality: 95,
+    oeeTotal: 72.7,
   };
   const runningSec = SHIFT_WINDOW_MS / 1000 - target.shiftStopSec;
   return {
@@ -108,7 +174,174 @@ function buildMachineFromSeed(
     maintenanceIntervalHours: 500,
     hoursSinceMaintenance: 220,
     qualityBoostUntil: 0,
+    oeeAvailability: target.oeeAvailability,
+    oeePerformance: target.oeePerformance,
+    oeeQuality: target.oeeQuality,
+    oeeTotal: target.oeeTotal,
   };
+}
+
+// Hardcoded stop events for the current shift. 8 events with specific causes.
+function findCause(code: string): StopCause {
+  const c = STOP_CAUSES.find((x) => x.code === code);
+  if (!c) return STOP_CAUSES[0];
+  return c;
+}
+
+function buildInitialStops(now: number): StopEvent[] {
+  // Each event: [machineId, causeCode, durationMin, minutesAgo]
+  const events: [string, string, number, number][] = [
+    ["SOP-SERVO-08", "CPM-01", 14, 165], // Cambio de molde programado
+    ["SOP-JSD", "FME-02", 18, 145], // Falla de sistema de soplado
+    ["SOP-K6", "APR-01", 8, 130], // Ajuste de temperatura de horno
+    ["SOP-YCO-2L", "FMA-01", 22, 110], // Falta de preforma en línea
+    ["SOP-JSD", "FME-03", 12, 85], // Falla eléctrica en tablero
+    ["SOP-SERVO-08", "APR-02", 5, 60], // Ajuste de presión de soplado
+    ["SOP-YCO-2L", "CPM-01", 16, 40], // Cambio de molde programado
+    ["SOP-K6", "EXT-02", 7, 15], // Falla de aire comprimido
+  ];
+  return events.map(([machineId, code, dur, minAgo], i) => {
+    const cause = findCause(code);
+    const startedAt = now - minAgo * 60_000;
+    return {
+      id: `stop_seed_${i}`,
+      machineId,
+      family: cause.family,
+      code: cause.code,
+      label: cause.label,
+      startedAt,
+      endedAt: startedAt + dur * 60_000,
+      durationMin: dur,
+    };
+  });
+}
+
+// Hardcoded correlation events for the 24 h impact timeline.
+function buildInitialCorrelations(
+  now: number,
+  machines: Machine[]
+): { correlations: CorrelationEvent[]; rejectSpikes: QualityMeasurement[] } {
+  const specs: {
+    id: string;
+    auxId: string;
+    auxName: string;
+    incidentType: "pressure_drop" | "temp_spike";
+    line: string;
+    minutesAgo: number;
+    durMin: number;
+    affectedIds: string[];
+    message: string;
+  }[] = [
+    {
+      id: "cor_seed_1",
+      auxId: "COMP-DENAIR-DAH",
+      auxName: "Denair DAH-110",
+      incidentType: "pressure_drop",
+      line: "L02",
+      minutesAgo: 90,
+      durMin: 4,
+      affectedIds: ["SOP-K6"],
+      message:
+        "Presión baja histórica en Compresor Denair DAH-110-30. Impacto detectado en Sopladora K6.",
+    },
+    {
+      id: "cor_seed_2",
+      auxId: "CHILL-ECEN",
+      auxName: "ECEN BKL-10",
+      incidentType: "temp_spike",
+      line: "L02",
+      minutesAgo: 240,
+      durMin: 5,
+      affectedIds: ["SOP-JSD"],
+      message:
+        "Temperatura elevada histórica en Chiller ECEN BKL-10 HP. Sopladora JSD presentó defectos de espesor.",
+    },
+    {
+      id: "cor_seed_3",
+      auxId: "COMP-HERZ-40",
+      auxName: "Herz 40 HP",
+      incidentType: "pressure_drop",
+      line: "L01",
+      minutesAgo: 480,
+      durMin: 3,
+      affectedIds: ["SOP-SERVO-08"],
+      message:
+        "Presión baja histórica en Compresor Herz 40 HP. Impacto detectado en Sopladora Servo 0.8L.",
+    },
+  ];
+
+  const correlations: CorrelationEvent[] = specs.map((s) => ({
+    id: s.id,
+    timestamp: now - s.minutesAgo * 60_000,
+    auxiliaryId: s.auxId,
+    auxiliaryName: s.auxName,
+    incidentType: s.incidentType,
+    affectedMachines: s.affectedIds,
+    affectedLine: s.line,
+    message: s.message,
+    endsAt: now - (s.minutesAgo - s.durMin) * 60_000,
+  }));
+
+  // Inject 6 out-of-tolerance reject spikes per affected machine per correlation
+  const rejectSpikes: QualityMeasurement[] = [];
+  let spikeIdx = 0;
+  for (const s of specs) {
+    for (const mid of s.affectedIds) {
+      const m = machines.find((x) => x.id === mid);
+      if (!m) continue;
+      const p = getProduct(m.productSku);
+      for (let i = 0; i < 6; i++) {
+        // Deterministic value scattered around nominal, with 4 of 6 out of tolerance
+        const offsetFactor = [-1.4, 1.3, -1.6, 1.2, -1.5, 1.5][i];
+        const value = p.nominalWeight + offsetFactor * (p.toleranceHigh - p.toleranceLow);
+        const inTolerance = value >= p.toleranceLow && value <= p.toleranceHigh;
+        rejectSpikes.push({
+          id: `spike_seed_${spikeIdx++}`,
+          machineId: mid,
+          productSku: m.productSku,
+          type: "peso",
+          value,
+          timestamp: now - (s.minutesAgo - (i / 6) * s.durMin) * 60_000,
+          inTolerance,
+        });
+      }
+    }
+  }
+
+  return { correlations, rejectSpikes };
+}
+
+// Hardcoded per-shift quality samples. 15 per machine * 4 machines = 60 samples.
+function buildInitialMeasurements(now: number, machines: Machine[]): QualityMeasurement[] {
+  const out: QualityMeasurement[] = [];
+  let idx = 0;
+  for (const m of machines) {
+    if (!m.line) continue;
+    const p = getProduct(m.productSku);
+    // Deterministic sample spread: 15 samples across the 3h shift, most in-tolerance
+    const factors = [
+      -0.4, 0.2, 0.5, -0.3, 0.1, -0.6, 0.4, -0.2, 0.3, 0.7, -0.5, 0.0, 0.6, -0.7, 0.2,
+    ];
+    for (let i = 0; i < factors.length; i++) {
+      const isWeight = i % 3 !== 0; // 10 peso / 5 espesor
+      const nominal = isWeight ? p.nominalWeight : p.nominalThickness;
+      const low = isWeight ? p.toleranceLow : p.thicknessLow;
+      const high = isWeight ? p.toleranceHigh : p.thicknessHigh;
+      const range = high - low;
+      const value = nominal + factors[i] * range * 0.4;
+      const inTolerance = value >= low && value <= high;
+      out.push({
+        id: `qm_seed_${idx++}`,
+        machineId: m.id,
+        productSku: m.productSku,
+        type: isWeight ? "peso" : "espesor",
+        value,
+        timestamp: now - (SHIFT_WINDOW_MS * (i + 1)) / factors.length / 2,
+        inTolerance,
+      });
+    }
+  }
+  return out;
 }
 
 function buildAuxiliaryFromSeed(seed: (typeof AUXILIARY_SEEDS)[number]): Auxiliary {
@@ -156,6 +389,8 @@ interface SimState {
   activeLines: string[];
   lastTickAt: number;
   isSeeded: boolean;
+  previousShift: PreviousShiftKPIs;
+  trendBuckets: TrendPoint[];
 
   tick: (deltaMs: number) => void;
   startStop: (machineId: string, cause: StopCause) => void;
@@ -185,27 +420,38 @@ function pickDiverseStopCauses(min: number = 6): StopCause[] {
 }
 
 export const useSimulationStore = create<SimState>((set, get) => {
+  const now = Date.now();
   const shift = initialShift();
   const machines: Machine[] = MACHINE_SEEDS.map((seed, i) =>
     buildMachineFromSeed(seed, OPERATORS[i % OPERATORS.length], shift.startTime)
   );
-  // Push SOP-JSD close to maintenance threshold for demo alerts
   const jsd = machines.find((m) => m.id === "SOP-JSD");
   if (jsd) jsd.hoursSinceMaintenance = 460;
 
   const auxiliaries: Auxiliary[] = AUXILIARY_SEEDS.map(buildAuxiliaryFromSeed);
+  const initialStops = buildInitialStops(now);
+  const { correlations: initialCorrelations, rejectSpikes } = buildInitialCorrelations(
+    now,
+    machines
+  );
+  const shiftMeasurements = buildInitialMeasurements(now, machines);
+  const initialMeasurements = [...rejectSpikes, ...shiftMeasurements].sort(
+    (a, b) => b.timestamp - a.timestamp
+  );
 
   return {
     shift,
     machines,
     auxiliaries,
-    stops: [],
-    measurements: [],
+    stops: initialStops,
+    measurements: initialMeasurements,
     events: [],
-    correlations: [],
+    correlations: initialCorrelations,
     activeLines: ["L01", "L02"],
-    lastTickAt: Date.now(),
-    isSeeded: false,
+    lastTickAt: now,
+    isSeeded: true,
+    previousShift: PREVIOUS_SHIFT_KPIS,
+    trendBuckets: TREND_BUCKETS,
 
     setLastTick: (t) => set({ lastTickAt: t }),
 

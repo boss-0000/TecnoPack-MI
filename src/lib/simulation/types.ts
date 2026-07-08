@@ -52,6 +52,25 @@ export interface Machine {
   maintenanceIntervalHours: number;
   hoursSinceMaintenance: number;
   qualityBoostUntil: number;
+  // Hardcoded OEE breakdown for the mid-shift demo view.
+  // computeOEE reads these directly; formula math is skipped.
+  oeeAvailability: number;
+  oeePerformance: number;
+  oeeQuality: number;
+  oeeTotal: number;
+}
+
+export interface PreviousShiftKPIs {
+  oee: number;
+  availability: number;
+  production: number;
+  rejected: number;
+  rejectedPct: number;
+}
+
+export interface TrendPoint {
+  offsetMin: number;
+  oeeByLine: Record<string, number>;
 }
 
 export interface StopEvent {

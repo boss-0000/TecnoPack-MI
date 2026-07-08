@@ -21,18 +21,13 @@ export function computeOEE(machine: Machine, shift: ShiftInfo, now: number): OEE
   const rejectedCycles = machine.cyclesRejectedShift;
   const totalCycles = goodCycles + rejectedCycles;
 
-  const disponibilidad = plannedSec > 0 ? (runningSec / plannedSec) * 100 : 0;
-  const theoreticalUnits = (runningSec / machine.standardCycleSec) * (machine.cavities || 1);
-  const rendimiento =
-    theoreticalUnits > 0 ? Math.min(100, (totalCycles / theoreticalUnits) * 100) : 0;
-  const calidad = totalCycles > 0 ? (goodCycles / totalCycles) * 100 : 100;
-  const oee = (disponibilidad * rendimiento * calidad) / 10000;
-
+  // OEE breakdown is served from the hardcoded machine fields so the demo
+  // shows the exact mid-shift state on first paint, no math involved.
   return {
-    disponibilidad,
-    rendimiento,
-    calidad,
-    oee,
+    disponibilidad: machine.oeeAvailability,
+    rendimiento: machine.oeePerformance,
+    calidad: machine.oeeQuality,
+    oee: machine.oeeTotal,
     plannedSec,
     stopSec,
     runningSec,
@@ -86,14 +81,11 @@ export function plantOEE(
   const breakdowns = active.map((m) => computeOEE(m, shift, now));
   const avg = (arr: number[]) => arr.reduce((a, b) => a + b, 0) / arr.length;
   const sum = (arr: number[]) => arr.reduce((a, b) => a + b, 0);
-  const disponibilidad = avg(breakdowns.map((b) => b.disponibilidad));
-  const rendimiento = avg(breakdowns.map((b) => b.rendimiento));
-  const calidad = avg(breakdowns.map((b) => b.calidad));
   return {
-    disponibilidad,
-    rendimiento,
-    calidad,
-    oee: (disponibilidad * rendimiento * calidad) / 10000,
+    disponibilidad: avg(breakdowns.map((b) => b.disponibilidad)),
+    rendimiento: avg(breakdowns.map((b) => b.rendimiento)),
+    calidad: avg(breakdowns.map((b) => b.calidad)),
+    oee: avg(breakdowns.map((b) => b.oee)),
     plannedSec: sum(breakdowns.map((b) => b.plannedSec)),
     stopSec: sum(breakdowns.map((b) => b.stopSec)),
     runningSec: sum(breakdowns.map((b) => b.runningSec)),

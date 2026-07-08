@@ -4,7 +4,8 @@ import Link from "next/link";
 import { useEffect, useMemo, useState } from "react";
 import { Wind, ArrowRight } from "lucide-react";
 import { useSimulationStore } from "@/lib/simulation/store";
-import { plantOEE, paretoStops, oeeTrendByLine } from "@/lib/simulation/oee";
+import type { OEEBucket } from "@/lib/simulation/oee";
+import { plantOEE, paretoStops } from "@/lib/simulation/oee";
 import { auxiliaryHealth } from "@/lib/simulation/auxiliaries";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { KPICards } from "@/components/supervisor/KPICards";
@@ -23,6 +24,8 @@ export default function SupervisorPage() {
   const auxiliaries = useSimulationStore((s) => s.auxiliaries);
   const shift = useSimulationStore((s) => s.shift);
   const lastTick = useSimulationStore((s) => s.lastTickAt);
+  const previousShift = useSimulationStore((s) => s.previousShift);
+  const trendPoints = useSimulationStore((s) => s.trendBuckets);
 
   const [now, setNow] = useState(Date.now());
   useEffect(() => {
@@ -42,19 +45,21 @@ export default function SupervisorPage() {
     [stops, shift.startTime]
   );
 
-  const trendBuckets = useMemo(() => {
-    const end = currentTs;
-    const start = end - 4 * 3600 * 1000;
-    return oeeTrendByLine(machines, stops, start, end, 10);
-  }, [machines, stops, currentTs]);
+  const trendBuckets: OEEBucket[] = useMemo(() => {
+    // Convert hardcoded offset-minutes trend points to time-anchored buckets
+    return trendPoints
+      .slice()
+      .sort((a, b) => b.offsetMin - a.offsetMin)
+      .map((p) => {
+        const ts = currentTs - p.offsetMin * 60_000;
+        const d = new Date(ts);
+        const label = `${d.getHours().toString().padStart(2, "0")}:${d.getMinutes().toString().padStart(2, "0")}`;
+        return { bucketStart: ts, label, oeeByLine: p.oeeByLine };
+      });
+  }, [trendPoints, currentTs]);
 
   const health = auxiliaryHealth(auxiliaries);
   const activeCorrelations = correlations.filter((c) => c.endsAt >= currentTs - 60_000).length;
-
-  const oeePrev = Math.max(0, plant.oee - 2.3);
-  const dispPrev = Math.max(0, plant.disponibilidad - 1.8);
-  const goodPrev = Math.round(plant.goodCycles * 0.94);
-  const rejectedPrev = Math.round(plant.rejectedCycles * 1.15);
 
   return (
     <div className="p-6 space-y-4 max-w-[1600px] mx-auto">
@@ -112,16 +117,16 @@ export default function SupervisorPage() {
         </Link>
       </div>
 
-      {/* Zone 1 — KPI top strip */}
+      {/* Zone 1 — KPI top strip (previous shift T2 values hardcoded) */}
       <KPICards
         oee={plant.oee}
         disponibilidad={plant.disponibilidad}
         good={plant.goodCycles}
         rejected={plant.rejectedCycles}
-        oeePrev={oeePrev}
-        disponibilidadPrev={dispPrev}
-        goodPrev={goodPrev}
-        rejectedPrev={rejectedPrev}
+        oeePrev={previousShift.oee}
+        disponibilidadPrev={previousShift.availability}
+        goodPrev={previousShift.production}
+        rejectedPrev={previousShift.rejected}
       />
 
       <div className="grid grid-cols-1 lg:grid-cols-3 gap-4">
