@@ -27,51 +27,45 @@ const MAX_MEASUREMENTS = 800;
 const MAX_EVENTS = 200;
 const MAX_CORRELATIONS = 40;
 
-// Six-hour reference window used for the demo seed
-const SHIFT_WINDOW_MS = 6 * 3600 * 1000;
+// Current shift is treated as if it started 3 hours ago
+const SHIFT_WINDOW_MS = 3 * 3600 * 1000;
+// Trend charts need 4 hours of context
+const TREND_WINDOW_MS = 4 * 3600 * 1000;
 
-// Per-machine target OEE (%) that drives the seeded baseline numbers
-const TARGET_OEE: Record<string, number> = {
-  "SOP-SERVO-08": 78,
-  "SOP-JSD": 72,
-  "SOP-K6": 82,
-  "SOP-YCO-2L": 68,
+// Hardcoded per-machine target state for the current shift so that the first
+// paint (SSR + hydration) already shows realistic OEE and cycle counters.
+// Values are tuned so displayed OEE lands on the target listed below.
+interface MachineTarget {
+  goodCycles: number;
+  rejectedCycles: number;
+  shiftStopSec: number;
+  targetOEE: number;
+}
+
+// OEE simplifies to good_cycles × cycle_sec / (planned_sec × cavities) × 100,
+// so good_cycles is derived directly from the target OEE. Stop time is chosen
+// so that Disponibilidad / Rendimiento / Calidad each land in the 89-95% band
+// (realistic breakdown that multiplies to the target OEE).
+const MACHINE_TARGETS: Record<string, MachineTarget> = {
+  // 78% OEE, 6.5s cycle, 4 cavities, 3h shift
+  "SOP-SERVO-08": { goodCycles: 5184, rejectedCycles: 273, shiftStopSec: 1200, targetOEE: 78 },
+  // 72% OEE, 6.0s cycle, 4 cavities
+  "SOP-JSD": { goodCycles: 5184, rejectedCycles: 273, shiftStopSec: 1900, targetOEE: 72 },
+  // 82% OEE, 5.5s cycle, 6 cavities
+  "SOP-K6": { goodCycles: 9660, rejectedCycles: 509, shiftStopSec: 700, targetOEE: 82 },
+  // 68% OEE, 8.0s cycle, 6 cavities
+  "SOP-YCO-2L": { goodCycles: 5508, rejectedCycles: 290, shiftStopSec: 2400, targetOEE: 68 },
 };
-
-// Assumed quality and rendimiento used to back-calculate stop time
-const ASSUMED_QUALITY = 96;
-const ASSUMED_RENDIMIENTO = 95;
-
-// Deterministic baseline per machine so first paint (SSR + hydration) never shows 0
-interface Baseline {
-  good: number;
-  bad: number;
-  stopSec: number;
-  runningSec: number;
-}
-
-function computeBaseline(machineId: string, standardCycleSec: number, cavities: number): Baseline {
-  const targetOEE = TARGET_OEE[machineId] ?? 75;
-  const availability = targetOEE / ((ASSUMED_QUALITY / 100) * (ASSUMED_RENDIMIENTO / 100)) / 100;
-  const clampedAvail = Math.min(0.98, Math.max(0.4, availability));
-  const plannedSec = SHIFT_WINDOW_MS / 1000;
-  const runningSec = plannedSec * clampedAvail;
-  const stopSec = plannedSec - runningSec;
-  const theoreticalUnits = (runningSec / standardCycleSec) * cavities * (ASSUMED_RENDIMIENTO / 100);
-  const good = theoreticalUnits * (ASSUMED_QUALITY / 100);
-  const bad = theoreticalUnits * (1 - ASSUMED_QUALITY / 100);
-  return { good, bad, stopSec, runningSec };
-}
 
 function initialShift(): ShiftInfo {
   const now = Date.now();
   const hour = new Date(now).getHours();
-  const code: "T1" | "T2" | "T3" = hour < 14 ? "T1" : hour < 22 ? "T2" : "T3";
-  // For the demo, treat the shift as if it started 6h ago so counters have context
+  const code: "T1" | "T2" | "T3" = hour < 6 ? "T3" : hour < 14 ? "T1" : hour < 22 ? "T2" : "T3";
+  // The demo treats the current shift as if it started 3h before real time
   return {
     code,
     startTime: now - SHIFT_WINDOW_MS,
-    endTime: now + 2 * 3600 * 1000,
+    endTime: now + 5 * 3600 * 1000,
     supervisor: SUPERVISORS[0],
   };
 }
@@ -81,7 +75,13 @@ function buildMachineFromSeed(
   operator: string,
   shiftStart: number
 ): Machine {
-  const baseline = computeBaseline(seed.id, seed.standardCycleSec, seed.cavities);
+  const target = MACHINE_TARGETS[seed.id] ?? {
+    goodCycles: 5000,
+    rejectedCycles: 250,
+    shiftStopSec: 1800,
+    targetOEE: 75,
+  };
+  const runningSec = SHIFT_WINDOW_MS / 1000 - target.shiftStopSec;
   return {
     id: seed.id,
     name: seed.name,
@@ -96,15 +96,15 @@ function buildMachineFromSeed(
     connectionProtocol: seed.connectionProtocol,
     connectionStatus: "connected",
     operator,
-    cyclesGoodShift: baseline.good,
-    cyclesRejectedShift: baseline.bad,
+    cyclesGoodShift: target.goodCycles,
+    cyclesRejectedShift: target.rejectedCycles,
     cumulativeHours: 4000,
     lastStateChange: shiftStart,
     currentStopCause: null,
     currentStopEndsAt: null,
     shiftStartedAt: shiftStart,
-    shiftStopSecondsAccum: baseline.stopSec,
-    shiftRunningSecondsAccum: baseline.runningSec,
+    shiftStopSecondsAccum: target.shiftStopSec,
+    shiftRunningSecondsAccum: runningSec,
     maintenanceIntervalHours: 500,
     hoursSinceMaintenance: 220,
     qualityBoostUntil: 0,
@@ -676,61 +676,70 @@ export const useSimulationStore = create<SimState>((set, get) => {
       if (state.isSeeded) return;
       const now = Date.now();
       const shiftStart = now - SHIFT_WINDOW_MS;
+      // Trend window extends further back so the 4h chart has data at every bucket
+      const trendStart = now - TREND_WINDOW_MS;
 
-      // 1) Diverse stop causes for Pareto (at least 6 unique labels)
+      // Diverse stop causes so the Pareto chart shows >= 6 distinct bars
       const diverseCauses = pickDiverseStopCauses(8);
+      const activeMachines = state.machines.filter((m) => m.line !== null);
 
       const stops: StopEvent[] = [];
       const measurements: QualityMeasurement[] = [];
       const correlations: CorrelationEvent[] = [];
 
-      // 2) Generate 8–15 stops per machine spread across 6h with varied causes
-      for (const m of state.machines) {
-        if (!m.line) continue;
-        const p = getProduct(m.productSku);
-        const stopCount = randInt(8, 15);
-        const causePool =
-          m.id === "SOP-JSD" || m.id === "SOP-YCO-2L"
-            ? [...diverseCauses, ...diverseCauses]
-            : diverseCauses;
-        for (let i = 0; i < stopCount; i++) {
-          const cause = causePool[i % causePool.length];
-          const started = shiftStart + Math.random() * SHIFT_WINDOW_MS;
-          const dur = randRange(2, 18);
-          stops.push({
-            id: uid("stop"),
-            machineId: m.id,
-            family: cause.family,
-            code: cause.code,
-            label: cause.label,
-            startedAt: started,
-            endedAt: started + dur * 60_000,
-            durationMin: dur,
-          });
-        }
-        // 100–140 quality samples per machine over the shift for a dense timeline
-        const measCount = randInt(100, 140);
-        for (let i = 0; i < measCount; i++) {
-          const isWeight = Math.random() < 0.7;
-          const nominal = isWeight ? p.nominalWeight : p.nominalThickness;
-          const low = isWeight ? p.toleranceLow : p.thicknessLow;
-          const high = isWeight ? p.toleranceHigh : p.thicknessHigh;
-          const sigma = ((high - low) / 6) * 1.15;
-          const value = normal(nominal, sigma);
-          const inTolerance = value >= low && value <= high;
-          measurements.push({
-            id: uid("qm"),
-            machineId: m.id,
-            productSku: m.productSku,
-            type: isWeight ? "peso" : "espesor",
-            value,
-            timestamp: shiftStart + Math.random() * SHIFT_WINDOW_MS,
-            inTolerance,
-          });
-        }
+      // 1) Stop events for the visible Pareto + trend chart:
+      //    8 events distributed across the past 3h totaling ~65 min.
+      //    The machine counters were already seeded with realistic downtime totals
+      //    in buildMachineFromSeed, so these events are for visualization only.
+      const eventCount = 8;
+      const eventDurations = [6, 12, 4, 9, 7, 11, 5, 10]; // minutes, sums to 64
+      for (let i = 0; i < eventCount; i++) {
+        const machine = activeMachines[i % activeMachines.length];
+        const cause = diverseCauses[i % diverseCauses.length];
+        // Spread across shift + a bit before so trend chart has variation
+        const spread = SHIFT_WINDOW_MS + 20 * 60 * 1000;
+        const started = trendStart + 20 * 60 * 1000 + Math.random() * spread;
+        const dur = eventDurations[i];
+        stops.push({
+          id: uid("stop"),
+          machineId: machine.id,
+          family: cause.family,
+          code: cause.code,
+          label: cause.label,
+          startedAt: started,
+          endedAt: started + dur * 60_000,
+          durationMin: dur,
+        });
       }
 
-      // 3) Three specific correlation events in the last 24h
+      // 2) Quality measurements for the current shift.
+      //    Enough samples so every product/machine filter combination lands
+      //    above the SPC minimum threshold.
+      const totalMeasurements = randInt(64, 76);
+      for (let i = 0; i < totalMeasurements; i++) {
+        const machine = activeMachines[i % activeMachines.length];
+        const p = getProduct(machine.productSku);
+        const isWeight = Math.random() < 0.7;
+        const nominal = isWeight ? p.nominalWeight : p.nominalThickness;
+        const low = isWeight ? p.toleranceLow : p.thicknessLow;
+        const high = isWeight ? p.toleranceHigh : p.thicknessHigh;
+        // Tight sigma so most samples land inside tolerance
+        const sigma = ((high - low) / 6) * 0.85;
+        const value = normal(nominal, sigma);
+        const inTolerance = value >= low && value <= high;
+        measurements.push({
+          id: uid("qm"),
+          machineId: machine.id,
+          productSku: machine.productSku,
+          type: isWeight ? "peso" : "espesor",
+          value,
+          timestamp: shiftStart + Math.random() * SHIFT_WINDOW_MS,
+          inTolerance,
+        });
+      }
+
+      // 3) Three specific correlation events in the last 24h with visible
+      //    rejection-timeline impact on the affected blow molders.
       const correlationSpecs: {
         auxId: string;
         auxName: string;
@@ -744,7 +753,7 @@ export const useSimulationStore = create<SimState>((set, get) => {
           auxName: "GNY-75",
           incidentType: "pressure_drop",
           line: "L01",
-          hoursAgo: 17,
+          hoursAgo: 18,
           durMin: 4,
         },
         {
@@ -752,7 +761,7 @@ export const useSimulationStore = create<SimState>((set, get) => {
           auxName: "Denair DAH-110",
           incidentType: "pressure_drop",
           line: "L02",
-          hoursAgo: 8,
+          hoursAgo: 9,
           durMin: 3,
         },
         {
@@ -760,7 +769,7 @@ export const useSimulationStore = create<SimState>((set, get) => {
           auxName: "ECEN BKL-10",
           incidentType: "temp_spike",
           line: "L02",
-          hoursAgo: 3,
+          hoursAgo: 2,
           durMin: 5,
         },
       ];
@@ -785,28 +794,28 @@ export const useSimulationStore = create<SimState>((set, get) => {
           endsAt: ts + spec.durMin * 60_000,
         });
 
-        // Inject reject spikes on affected machines around this window
-        if (ts >= shiftStart) {
-          for (const m of affected) {
-            const p = getProduct(m.productSku);
-            const nominal = p.nominalWeight;
-            const low = p.toleranceLow;
-            const high = p.toleranceHigh;
-            const sigma = ((high - low) / 6) * 2.0;
-            const spikeCount = randInt(4, 8);
-            for (let i = 0; i < spikeCount; i++) {
-              const value = normal(nominal, sigma);
-              const inTolerance = value >= low && value <= high;
-              measurements.push({
-                id: uid("qm"),
-                machineId: m.id,
-                productSku: m.productSku,
-                type: "peso",
-                value,
-                timestamp: ts + Math.random() * spec.durMin * 60_000,
-                inTolerance,
-              });
-            }
+        // Always inject out-of-tolerance reject spikes on affected machines
+        // around the correlation window so the 24 h impact timeline shows
+        // the auxiliary event lined up with a rejection cluster.
+        for (const m of affected) {
+          const p = getProduct(m.productSku);
+          const nominal = p.nominalWeight;
+          const low = p.toleranceLow;
+          const high = p.toleranceHigh;
+          const sigma = ((high - low) / 6) * 2.2;
+          const spikeCount = 6;
+          for (let i = 0; i < spikeCount; i++) {
+            const value = normal(nominal, sigma);
+            const inTolerance = value >= low && value <= high;
+            measurements.push({
+              id: uid("qm"),
+              machineId: m.id,
+              productSku: m.productSku,
+              type: "peso",
+              value,
+              timestamp: ts + (i / spikeCount) * spec.durMin * 60_000,
+              inTolerance,
+            });
           }
         }
       }
@@ -816,42 +825,15 @@ export const useSimulationStore = create<SimState>((set, get) => {
       measurements.sort((a, b) => b.timestamp - a.timestamp);
       correlations.sort((a, b) => b.timestamp - a.timestamp);
 
-      // Rebalance machine counters using the actual stopSec derived from generated stops,
-      // still aiming for TARGET_OEE per machine.
-      const machines = state.machines.map((m) => {
-        if (!m.line) return m;
-        const plannedSec = SHIFT_WINDOW_MS / 1000;
-        const machineStops = stops.filter((s) => s.machineId === m.id);
-        const stopSec = machineStops.reduce((s, x) => s + x.durationMin * 60, 0);
-        const runningSec = Math.max(0, plannedSec - stopSec);
-        const targetOEE = TARGET_OEE[m.id] ?? 75;
-        const availability = plannedSec > 0 ? runningSec / plannedSec : 0;
-        // Solve for calidad given target OEE and assumed rendimiento
-        const requiredCalidad = Math.min(
-          0.99,
-          targetOEE /
-            100 /
-            Math.max(0.01, availability * (ASSUMED_RENDIMIENTO / 100))
-        );
-        const theoreticalUnits =
-          (runningSec / m.standardCycleSec) * m.cavities * (ASSUMED_RENDIMIENTO / 100);
-        const good = theoreticalUnits * requiredCalidad;
-        const bad = theoreticalUnits * (1 - requiredCalidad);
-        return {
-          ...m,
-          shiftStopSecondsAccum: stopSec,
-          shiftRunningSecondsAccum: runningSec,
-          cyclesGoodShift: good,
-          cyclesRejectedShift: bad,
-        };
-      });
-
+      // NOTE: machine counters (cyclesGoodShift / cyclesRejectedShift /
+      // shiftStopSecondsAccum / shiftRunningSecondsAccum) were already seeded
+      // in buildMachineFromSeed with per-machine values tuned to hit the
+      // target OEE. We deliberately DO NOT overwrite them here so the
+      // simulation ticker can add on top of the seeded baseline.
       set({
-        shift: { ...state.shift, startTime: shiftStart },
         stops: stops.slice(0, MAX_STOPS),
         measurements: measurements.slice(0, MAX_MEASUREMENTS),
         correlations: correlations.slice(0, MAX_CORRELATIONS),
-        machines,
         isSeeded: true,
       });
     },

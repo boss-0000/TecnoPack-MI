@@ -135,11 +135,11 @@ export default function CalidadPage() {
           </CardTitle>
         </CardHeader>
         <CardContent>
-          {values.length < 20 ? (
+          {values.length < 15 ? (
             <div className="text-sm text-muted-foreground italic text-center py-16">
               Cargando muestras suficientes para el análisis…
               <div className="text-xs mt-2">
-                {values.length} de 20 mínimas capturadas con el filtro actual.
+                {values.length} de 15 mínimas capturadas con el filtro actual.
               </div>
             </div>
           ) : (
@@ -159,10 +159,10 @@ export default function CalidadPage() {
       </Card>
 
       {/* WE alerts */}
-      {values.length >= 20 && <WEAlerts violations={violations} />}
+      {values.length >= 15 && <WEAlerts violations={violations} />}
 
       {/* Section 3 — Capability */}
-      {values.length >= 20 && (
+      {values.length >= 15 && (
         <CapabilityCards cp={spc.cp} cpk={spc.cpk} ppm={spc.ppm} n={spc.n} />
       )}
 
